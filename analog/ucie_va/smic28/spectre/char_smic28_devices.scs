@@ -1,0 +1,176 @@
+// ============================================================================
+// SMIC28 Device Characterization
+// Extracts key parameters for VerilogA model calibration:
+//   - fT vs. bias (gm/id) for n09_ckt, p09_ckt, nlvt09_ckt
+//   - gm/id vs. VGS for optimal sizing
+//   - Vth mismatch (σ vs. W·L)
+//   - Output conductance (gds) vs. L
+//   - Flicker noise corner frequency
+//   - Gate capacitance (Cgg) vs. bias
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+include "./init.scs"
+
+
+// ============================================================================
+// 1. fT Extraction (NMOS n09_ckt)
+// fT = gm / (2π·Cgg) at peak gm
+// Sweep VGS, measure gm and Cgg, compute fT
+// ============================================================================
+
+simulator lang=spectre
+
+nmos_ft_test (d g s b) n09_ckt w=1u l=0.18u nf=1
+
+// DC bias
+V_DS (d 0) vsource dc=0.45  // VDS = 0.45V (VDD/2)
+V_GS (g 0) vsource dc=0.5  // Sweep
+V_BS (b 0) vsource dc=0.0
+V_SS (s 0) vsource dc=0.0
+
+// DC sweep VGS from 0 to VDD
+dc_ft dc param=dc_vgs start=0 stop=0.9 lin=100 \
+    oppoint=logfile
+
+// AC for Cgg extraction
+ac_ft ac dec=10 start=100e3 stop=100e9
+
+// Measurements
+meas dc ft_nmos param='(gmp(nmos_ft_test)/(2*3.14159*(cgg(nmos_ft_test)+1e-18)))'
+meas dc ft_peak_nmos max ft_nmos
+meas dc vgs_ft_peak find V(g) when ft_nmos=ft_peak_nmos
+
+// Report
+print dc ft_nmos V(g)
+export meas=ft_peak_nmos file="./results/device_char/ft_nmos.txt"
+
+
+// ============================================================================
+// 2. gm/id Extraction (NMOS n09_ckt, W=10μm, L=0.18μm)
+// Used for sizing: choose gm/id for target fT, gain, noise
+// ============================================================================
+
+nmos_gmid (d g s b) n09_ckt w=10u l=0.18u nf=5
+V_DS_GM (d 0) vsource dc=0.45
+V_GS_GM (g 0) vsource dc=0.5
+V_BS_GM (b 0) vsource dc=0.0
+V_SS_GM (s 0) vsource dc=0.0
+
+dc_gmid dc param=dc_vgs start=0.2 stop=0.9 lin=200
+
+meas dc gm_nmos param='gmp(nmos_gmid)'
+meas dc id_nmos param='i(nmos_gmid:d)'
+meas dc gmid_nmos param='gm_nmos / (id_nmos + 1e-12)'
+meas dc ft_gmid_nmos param='gm_nmos / (2*3.14159*(cgg(nmos_gmid)+1e-18))'
+
+export meas=gmid_nmos file="./results/device_char/gmid_nmos.txt"
+export meas=ft_gmid_nmos file="./results/device_char/ft_vs_gmid_nmos.txt"
+
+
+// ============================================================================
+// 3. Vth Mismatch (Monte Carlo, n09_ckt)
+// σ_Vth = Avt / √(W·L)
+// Avt ≈ 3 mV·μm for SMIC28 HKMG
+// ============================================================================
+
+mc_vth {
+    // Use MOS_MC corner for mismatch
+    section mos_mc
+    parameters globalmod_mos=0 mismod_mos=1 totalmod_mos=0
+
+    montecarlo numruns=500 firstrun=1 \
+        variations=mismatch \
+        donominal=yes \
+        seed=99999
+
+    nmos_mc (d g 0 0) n09_ckt w=10u l=0.18u nf=5 m=1
+    V_DS_MC (d 0) vsource dc=0.45
+    V_GS_MC (g 0) vsource dc=0.5
+
+    dc_mc dc oppoint=logfile
+
+    // Extract Vth from each MC run
+    // Vth = VGS where Id = (W/L)·100nA
+    meas dc vth_mc param='vth(nmos_mc)'
+
+    // Statistics
+    meas dc vth_mean avg vth_mc
+    meas dc vth_sigma stddev vth_mc
+
+    export meas=vth_mc file="./results/device_char/vth_mismatch.txt"
+}
+
+
+// ============================================================================
+// 4. fT vs Temperature (NMOS n09_ckt, L=0.18μm)
+// Validates UCIe_design.md data:
+//   fT(27°C) = 63 GHz, fT(-40°C) = 78.4 GHz, fT(125°C) = 44.4 GHz
+// ============================================================================
+
+sweep ft_vs_temp {
+    corner CONV_TT
+    parameters TEMP=-40
+    dc_ft_n40 dc param=dc_vgs start=0.2 stop=0.9 lin=100
+    meas dc ft_peak_n40 max ft_nmos
+    export meas=ft_peak_n40 file="./results/device_char/ft_n40.txt"
+}
+
+sweep ft_vs_temp_27 {
+    corner CONV_TT
+    parameters TEMP=27
+    dc_ft_27 dc param=dc_vgs start=0.2 stop=0.9 lin=100
+    meas dc ft_peak_27 max ft_nmos
+    export meas=ft_peak_27 file="./results/device_char/ft_27.txt"
+}
+
+sweep ft_vs_temp_125 {
+    corner CONV_TT
+    parameters TEMP=125
+    dc_ft_125 dc param=dc_vgs start=0.2 stop=0.9 lin=100
+    meas dc ft_peak_125 max ft_nmos
+    export meas=ft_peak_125 file="./results/device_char/ft_125.txt"
+}
+
+
+// ============================================================================
+// 5. Flicker Noise Characterization
+// Measure noise PSD → extract Kf, Af parameters
+// SMIC28 HKMG: flicker corner typically 1-10 MHz
+// ============================================================================
+
+noise_char {
+    section noise_worst
+    nmos_noise (d g 0 0) n09_ckt w=20u l=0.18u nf=10
+    V_DSN (d 0) vsource dc=0.45
+    V_GSN (g 0) vsource dc=0.55  // Above Vth
+    I_DSN (0 s) isource dc=100u  // Force Id = 100μA
+
+    noise_noise noise start=1 start=1e3 stop=100e6 dec=10 \
+        +output=V(d) +oprobe=I_DSN
+
+    // Measure flicker corner (where flicker = thermal)
+    meas noise flicker_corner \
+        find freq when (out=out-3)  // -3dB from flat thermal noise
+    export meas=flicker_corner file="./results/device_char/flicker_corner.txt"
+}
+
+
+// ============================================================================
+// 6. Output Conductance vs. L (for cascode design)
+// gds ∝ 1/L for long channel, λ ≈ 0.1 V⁻¹ for minimum L
+// ============================================================================
+
+dc_gds dc param=dc_vds start=0 sweep=1.0 lin=100
+
+sweep gds_vs_l {
+    // Will instantiate multiple devices with different L
+    // and measure gds at fixed VGS, swept VDS
+    nmos_gds (d g 0 0) n09_ckt w=10u l=0.18u nf=5
+    V_DSG (d 0) vsource dc=0.5
+    V_GSG (g 0) vsource dc=0.55
+
+    meas dc gds_nmos param='gds(nmos_gds)'
+    meas dc ro_nmos param='1/(gds_nmos + 1e-12)'
+    export meas=ro_nmos file="./results/device_char/ro_vs_l.txt"
+}

@@ -1,0 +1,62 @@
+// ============================================================================
+// SMIC28 RX Top-Level — UCIe 16G PHY Receiver
+// Signal chain: CTLE(3-stage) → StrongArm Sampler → Digital CDR
+// Deskew: per-lane phase adjustment via PI
+// Spec: sensitivity ≤ 40mV, eye ≥ 40mV/0.65UI, BER ≤ 1E-15
+//
+// SMIC28 blocks:
+//   - CTLE: 3-stage inductor-peaking (n09_ckt gm, spiral inductor, poly R)
+//   - Sampler: 2-stage StrongArm + SR latch (offset < 5mV after AZ)
+//   - CDR: digital BB-PD + PI controller (synthesizable, VerilogA)
+//   - PI: DLL-based 4-phase → interpolated 8GHz (n09_ckt current sources)
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+// Include sub-blocks
+include "./ctle_3stage.scs"
+include "./strongarm_sampler.scs"
+
+// ============================================================================
+// RX Data Lane (Analog Front-End)
+// ============================================================================
+
+subckt rx_lane_afe (dout eye_mon inp inn clk_pi az_clk deskew<0:5> \
+                     ctle_bit0 ctle_bit1 vdd vss)
+    // CTLE equalization (3-stage inductor-peaking)
+    I_CTLE (ctle_p ctle_n inp inn vdd vss) ctle_3stage_top \
+        bit0=ctle_bit0 bit1=ctle_bit1
+
+    // Eye monitor buffer (for measurement)
+    E_EYE (eye_mon 0 ctle_p ctle_n) vcvs gain=1.0
+
+    // Sampler (StrongArm + SR latch)
+    I_SAMPLER (dout ctle_p ctle_n clk_pi az_clk vdd vss) sampler_strongarm_top
+ends rx_lane_afe
+
+
+// ============================================================================
+// RX Top-Level (4 Data Lanes + Clock Lane + CDR)
+// ============================================================================
+
+subckt rx_top_4lane (rx_data<0:3> rx_valid rx_track \
+                      inp<0:3> inn<0:3> \
+                      clk_inp clk_inn \
+                      vdd vss)
+    // Per-lane AFE
+    I_LANE0 (rx_data<0> eye0 inp<0> inn<0> clk_pi0 az_clk deskew0<0:5> \
+             ctle_b0 ctle_b1 vdd vss) rx_lane_afe
+    I_LANE1 (rx_data<1> eye1 inp<1> inn<1> clk_pi1 az_clk deskew1<0:5> \
+             ctle_b0 ctle_b1 vdd vss) rx_lane_afe
+    I_LANE2 (rx_data<2> eye2 inp<2> inn<2> clk_pi2 az_clk deskew2<0:5> \
+             ctle_b0 ctle_b1 vdd vss) rx_lane_afe
+    I_LANE3 (rx_data<3> eye3 inp<3> inn<3> clk_pi3 az_clk deskew3<0:5> \
+             ctle_b0 ctle_b1 vdd vss) rx_lane_afe
+
+    // Clock lane: RX clock buffer + DCC
+    // Forwarded clock → DLL → PI → sampling clocks
+    // (Implemented via VerilogA rx_clock + dll_pi in AMS flow)
+
+    // CDR: shared Bang-Bang digital controller
+    // Controls PI phase for all 4 lanes via deskew
+    // (Implemented via VerilogA cdr_digital in AMS flow)
+ends rx_top_4lane

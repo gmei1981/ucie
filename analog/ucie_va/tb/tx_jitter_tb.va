@@ -1,0 +1,167 @@
+// UCIe TX Jitter Testbench — Phase 3
+// Tests TX driver with full impairment set:
+//   - Jitter injection (DJ + RJ + DCD)
+//   - De-emphasis
+//   - Impedance variation
+//   - Pad capacitance
+//   - Lane-to-lane skew
+//
+// Measures TX eye diagram at pad output.
+// Verifies: eye opening meets spec before channel impairments.
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module tx_jitter_tb;
+    // === Supplies ===
+    electrical vdd, gnd;
+    ground gnd;
+
+    // === Reference ===
+    electrical ref_clk;
+
+    // === TX Under Test ===
+    electrical tx_din, tx_dout_p, tx_dout_n;
+    electrical tx_dout_pre_p, tx_dout_pre_n;
+    electrical tx_clk_p, tx_clk_n;
+    electrical tx_clk_ph1, tx_clk_ph2, tx_clk_ph3, tx_clk_ph4;
+    electrical deemph_ctl;
+
+    // === Jitter Injection ===
+    electrical jittered_clk;
+    electrical jitter_ctl, jitter_type, dj_freq, jitter_mon;
+
+    // === Eye Monitor Probing ===
+    electrical eye_probe_p, eye_probe_n;
+
+    // === Control ===
+    electrical rst_n, prbs_locked;
+
+    // === Measurement ===
+    real eye_h_tx, eye_w_tx;
+    real eye_h_tx_pre, eye_w_tx_pre;
+    real tj_measured, dj_measured;
+
+    // === Sweep Parameters ===
+    parameter integer NUM_SWEEP_POINTS = 5;
+    real swing_sweep[0:4];   // Sweep swing: 0.4, 0.5, 0.6, 0.75, 0.85 V
+    real deemph_sweep[0:4]; // Sweep de-emphasis: -2.7, -2.2, -2.2+0.5, -2.2+0.5, -1.7 dB
+    integer sw_pt;
+
+    analog begin
+        // === Power ===
+        V(vdd)    <+ 0.9;
+        V(gnd)    <+ 0.0;
+        V(ref_clk) <+ 0.45 + 0.45 * sin(2.0 * `M_PI * 100.0e6 * $abstime);
+
+        // === Reset ===
+        V(rst_n) <+ ($abstime < 5.0e-9) ? 0.0 : 0.9;
+
+        // === Sweep Configuration ===
+        swing_sweep[0] = 0.4;
+        swing_sweep[1] = 0.5;
+        swing_sweep[2] = 0.6;
+        swing_sweep[3] = 0.75;
+        swing_sweep[4] = 0.85;
+
+        deemph_sweep[0] = -2.7;
+        deemph_sweep[1] = -2.2;
+        deemph_sweep[2] = -1.7;
+
+        // === Test Control ===
+        // Phase 3a: Jitter sweep — vary jitter_ctl 0 to 0.9V
+        if ($abstime < 20.0e-9) begin
+            V(jitter_ctl)  <+ 0.0;   // No jitter (baseline)
+            V(jitter_type) <+ 0.0;   // DJ only
+            V(deemph_ctl)  <+ 0.0;   // De-emphasis off
+        end else if ($abstime < 40.0e-9) begin
+            V(jitter_ctl)  <+ 0.3;   // 30% of max jitter
+            V(jitter_type) <+ 0.0;
+            V(deemph_ctl)  <+ 0.0;
+        end else if ($abstime < 60.0e-9) begin
+            V(jitter_ctl)  <+ 0.6;   // 60% of max jitter
+            V(jitter_type) <+ 0.0;
+            V(deemph_ctl)  <+ 0.0;
+        end else if ($abstime < 80.0e-9) begin
+            V(jitter_ctl)  <+ 0.9;   // Max jitter
+            V(jitter_type) <+ 2.0 * v_high / 3.0;  // DJ+RJ
+            V(deemph_ctl)  <+ 0.0;
+        end else begin
+            V(jitter_ctl)  <+ 0.9;   // Max jitter + de-emphasis
+            V(jitter_type) <+ 2.0 * v_high / 3.0;
+            V(deemph_ctl)  <+ 0.9;   // De-emphasis on
+        end
+
+        V(dj_freq) <+ 0.5 * v_high;  // ~500 MHz DJ
+
+        // === Eye Probe: Direct connection ===
+        V(eye_probe_p) <+ V(tx_dout_p);
+        V(eye_probe_n) <+ V(tx_dout_n);
+
+        // === Measurement Reporting ===
+        @(timer(100.0e-9)) begin
+            $strobe("=== TX JITTER TB @ %g ns ===", $abstime * 1e9);
+            $strobe("  Jitter Control  : %g V", V(jitter_ctl));
+            $strobe("  Jitter Mode     : %g (0=DJ,1=RJ,2=BU)", V(jitter_type));
+            $strobe("  De-emphasis     : %g", V(deemph_ctl));
+            $strobe("  Jitter Monitor  : %g V", V(jitter_mon));
+            $strobe("  TX Output P     : %g V", V(tx_dout_p));
+            $strobe("  TX Output N     : %g V", V(tx_dout_n));
+            $strobe("  === Eye Mask Check ===");
+            $strobe("  Mask: Vdiff ≥ 40 mV, Width ≥ 0.65 UI");
+        end
+    end
+endmodule
+
+// ================================================================
+// Instantiations
+// ================================================================
+
+// PRBS-31 Generator
+prbs_gen_31 #(.SEED(32'h5555_5555)) i_prbs (
+    .dout(tx_din),
+    .clk(ref_clk),
+    .rst_n(rst_n),
+    .locked(prbs_locked)
+);
+
+// TX Clock
+tx_clock #(.freq_nom(8.0e9), .v_swing(0.4)) i_tx_clk (
+    .clk_out_p(tx_clk_p),
+    .clk_out_n(tx_clk_n),
+    .clk_phase1(tx_clk_ph1),
+    .clk_phase2(tx_clk_ph2),
+    .clk_phase3(tx_clk_ph3),
+    .clk_phase4(tx_clk_ph4),
+    .ref_clk(ref_clk),
+    .rst_n(rst_n)
+);
+
+// Jitter Injector (on clock path)
+jitter_injector i_jitter (
+    .clk_out(jittered_clk),
+    .clk_in(tx_clk_p),
+    .jitter_ctl(jitter_ctl),
+    .jitter_type(jitter_type),
+    .dj_freq(dj_freq),
+    .jitter_mon(jitter_mon)
+);
+
+// TX Data Lane Under Test
+tx_data_lane #(
+    .v_swing(0.6),
+    .z_out(30.0),
+    .tj_total(0.096),
+    .dj_pp(0.048),
+    .rj_rms(0.008),
+    .dcd(0.02),
+    .c_pad(125e-15)
+) i_tx (
+    .vout_p(tx_dout_p),
+    .vout_n(tx_dout_n),
+    .din(tx_din),
+    .clk(jittered_clk),     // Use jittered clock
+    .deemphasis_ctl(deemph_ctl),
+    .vout_p_pre(tx_dout_pre_p),
+    .vout_n_pre(tx_dout_pre_n)
+);

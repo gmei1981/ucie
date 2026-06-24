@@ -1,0 +1,205 @@
+// ============================================================================
+// SMIC28 SST Driver — Transistor-Level (Source-Series-Terminated)
+// Architecture: 32-slice binary-weighted SST + 2-tap FFE + Pre-driver
+// Spec: Zout=27-33Ω, swing=0.4-0.85V, tr/tf<25ps, ESD<100fF (SCR)
+//
+// SMIC28 sizing (from UCIe_design.md §4):
+//   - Each SST slice: n09_ckt + p09_ckt + poly resistor
+//   - Pre-driver: tapered n09_ckt/p09_ckt inverter chain
+//   - FFE: CML delay line (n09_ckt diff pair) + weighted summation
+//   - Impedance cal: LMS controller + replica slice
+//   - ESD: SCR-based (C < 100fF) — preferred over GG-NMOS (C > 200fF)
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+// ============================================================================
+// Single SST Slice (NMOS + PMOS + Series Resistor)
+// Zout_slice = 32 * Zout_target = 960Ω for Zout=30Ω
+// ============================================================================
+
+subckt sst_slice (out_p out_n data_p data_n vdd vss)
+    parameters w_nmos_slice=8u  l_nmos=0.18u
+    parameters w_pmos_slice=12u l_pmos=0.18u  // PMOS wider (lower μ)
+    parameters r_series=480     // 960Ω/2 (half per side, differential)
+
+    // NMOS pull-down path (drives low)
+    M_NPD (out_p data_n vss vss) n09_ckt w=w_nmos_slice l=l_nmos nf=4
+    M_NND (out_n data_p vss vss) n09_ckt w=w_nmos_slice l=l_nmos nf=4
+
+    // PMOS pull-up path (drives high)
+    M_PPU (out_p data_p_n vdd vdd) p09_ckt w=w_pmos_slice l=l_pmos nf=5
+    M_PNU (out_n data_n_n vdd vdd) p09_ckt w=w_pmos_slice l=l_pmos nf=5
+
+    // Series termination resistors (poly, SMIC28 ±15%)
+    R_SP (out_p pad_p) resistor r=r_series
+    R_SN (out_n pad_n) resistor r=r_series
+
+    // Data polarity inversion for PMOS
+    // (in real schematic: use explicit inverter)
+ends sst_slice
+
+
+// ============================================================================
+// Pre-Driver (Tapered Buffer Chain)
+// Drives SST slice gates from core logic levels
+// Taper ratio: 3-4× per stage for min delay
+// ============================================================================
+
+subckt predriver (out_p out_n in vdd vss)
+    // Stage 1: minimum size
+    M_P1 (s1 in vdd vdd) p09_ckt w=1u l=0.18u nf=1
+    M_N1 (s1 in vss vss) n09_ckt w=0.5u l=0.18u nf=1
+
+    // Stage 2: ×3
+    M_P2 (s2 s1 vdd vdd) p09_ckt w=3u l=0.18u nf=2
+    M_N2 (s2 s1 vss vss) n09_ckt w=1.5u l=0.18u nf=1
+
+    // Stage 3: ×9
+    M_P3 (s3 s2 vdd vdd) p09_ckt w=9u l=0.18u nf=4
+    M_N3 (s3 s2 vss vss) n09_ckt w=4.5u l=0.18u nf=2
+
+    // Stage 4: ×27 (final drive)
+    M_P4 (out_p s3 vdd vdd) p09_ckt w=27u l=0.18u nf=12
+    M_N4 (out_p s3 vss vss) n09_ckt w=13.5u l=0.18u nf=6
+
+    // Inverted output for PMOS control
+    M_PI1 (out_n out_p vdd vdd) p09_ckt w=2u l=0.18u nf=1
+    M_NI1 (out_n out_p vss vss) n09_ckt w=1u l=0.18u nf=1
+ends predriver
+
+
+// ============================================================================
+// 2-Tap FFE (Feed-Forward Equalizer)
+// Implemented as CML delay line + weighted summation
+// ============================================================================
+
+subckt ffe_2tap (out_p out_n in_p in_n clk vdd vss)
+    parameters w_cml=6u l_cml=0.18u r_load=80
+    parameters w_tap1=3u w_tap2=1.5u  // Tap weights (main=1, post=0.25)
+
+    // Main tap (unity weight, no delay)
+    M_MAIN_P (out_p in_p tail_main vss) n09_ckt w=w_cml l=l_cml nf=3
+    M_MAIN_N (out_n in_n tail_main vss) n09_ckt w=w_cml l=l_cml nf=3
+    M_TAIL_MAIN (tail_main vbias_ffe vss vss) n09_ckt w=12u l=0.5u nf=6
+
+    // 1-UI delay element (CML buffer)
+    // Simple RC delay approximation: τ ≈ R_load * C_load ≈ 80Ω * 20fF ≈ 1.6ps
+    // Need 62.5ps → cascade ~40 stages or use LC delay line
+    // For compactness: use LC ladder delay
+    C_DEL1 (del1 vss) mom_2t_ckt lr=20u wr=20u m=2  // ~200fF
+    R_DEL1 (del1 vdd) resistor r=300
+    M_DEL1 (del1 in_p vdd vss) n09_ckt w=2u l=0.18u nf=1
+    // (cascade additional stages for full 1-UI delay)
+
+    // Post-cursor tap (delayed, weighted)
+    M_POST_P (out_p del1 tail_post vss) n09_ckt w=w_tap1 l=l_cml nf=2
+    M_POST_N (out_n del1_n tail_post vss) n09_ckt w=w_tap1 l=l_cml nf=2
+    M_TAIL_POST (tail_post vbias_ffe vss vss) n09_ckt w=6u l=0.5u nf=3
+
+    // Load resistors
+    R_LDP (out_p vdd) resistor r=r_load
+    R_LDN (out_n vdd) resistor r=r_load
+
+    // Bias
+    R_BIAS1 (vbias_ffe vdd) resistor r=4k
+    R_BIAS2 (vbias_ffe vss) resistor r=2.5k
+ends ffe_2tap
+
+
+// ============================================================================
+// Impedance Calibration (LMS-based Digital Controller)
+// VerilogA behavioral (synthesizable digital)
+// ============================================================================
+
+subckt imp_cal (cal_code<0:4> vref_p vref_n clk vdd vss)
+    // 5-bit calibration code (32 slices)
+    // Compares replica slice Zout against external precision resistor
+    // LMS algorithm: cal_code += μ * sign(Vref_diff - Vtarget)
+    //
+    // For schematic: use VerilogA or synthesized digital
+    // This is a placeholder — replace with actual digital block
+ends imp_cal
+
+
+// ============================================================================
+// ESD Protection (SCR-based, C < 100fF)
+// ============================================================================
+
+subckt esd_scr (pad vdd vss)
+    // SCR ESD structure for high-speed I/O
+    // Advantages over GG-NMOS:
+    //   - C_parasitic < 100fF (vs 200-500fF for GG-NMOS)
+    //   - Higher failure current per area
+    //   - Lower leakage
+
+    // SCR model (from SMIC28 PDK ESD library)
+    // l0028hkcplus_io25_v1p0_esd_dio_spe.ckt
+    // For now: modeled as small parasitic cap + diode clamp
+
+    // Parasitic capacitance to substrate
+    C_SCR_P (pad vss) capacitor c=80f   // Total ESD parasitic < 100fF
+
+    // Diode clamp to VDD (power clamp)
+    D_ESD_TOP (pad vdd) dio_esd area=50e-12
+
+    // Diode clamp to VSS (ground clamp)
+    D_ESD_BOT (vss pad) dio_esd area=50e-12
+ends esd_scr
+
+
+// ============================================================================
+// Top-Level SST Driver with ESD
+// ============================================================================
+
+subckt sst_driver_top (pad_p pad_n data_in clk vdd vss)
+    parameters num_slices=32
+
+    // Pre-driver
+    I_PRE (pred_p pred_n data_in vdd vss) predriver
+
+    // FFE equalizer
+    I_FFE (ffe_p ffe_n pred_p pred_n clk vdd vss) ffe_2tap
+
+    // SST slices (binary-weighted)
+    // For simplicity: instantiate 32 identical slices
+    // In production: binary weighting for area efficiency
+    I_SLICE_0 (pad_p pad_n ffe_p ffe_n vdd vss) sst_slice
+    // ... remaining 31 slices (identical)
+    // Total Zout = Zslice / 32 ≈ 30Ω
+
+    // ESD protection on pads
+    I_ESD_P (pad_p vdd vss) esd_scr
+    I_ESD_N (pad_n vdd vss) esd_scr
+
+    // Pad capacitance (bond pad + routing)
+    C_PADP (pad_p vss) capacitor c=30f
+    C_PADN (pad_n vss) capacitor c=30f
+ends sst_driver_top
+
+
+// ============================================================================
+// TX Testbench
+// ============================================================================
+
+// Instance
+I_TX (tx_p tx_n tx_data tx_clk vdd vss) sst_driver_top
+
+// Supplies
+V_VDD (vdd 0) vsource dc=0.9
+V_VSS (vss 0) vsource dc=0.0
+
+// PRBS data (from VerilogA or piecewise)
+V_DATA (tx_data 0) vsource type=pwl \
+    wave=[0 0  100p 0  100.1p 0.9  200p 0.9  200.1p 0]
+
+// Clock
+V_CLK (tx_clk 0) vsource type=pulse \
+    v1=0 v2=0.9 period=62.5e-12 rise=5e-12 fall=5e-12 width=26.25e-12
+
+// Load: differential 100Ω (UCIe spec)
+R_LOAD (tx_p tx_n) resistor r=100
+
+// Transient for eye diagram
+tran_tx tran stop=5n errpreset=moderate
+
+save V(tx_p) V(tx_n) V(pad_p) V(pad_n)

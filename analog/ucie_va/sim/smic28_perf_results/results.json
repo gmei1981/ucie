@@ -1,0 +1,34 @@
+{
+  "vco": {
+    "rms_jitter_fs": 1413.432711638579,
+    "rms_jitter_mUI": 22.61492338621726
+  },
+  "ctle": {
+    "gain_at_nyquist_tt": 4.311587133646053,
+    "peaking_per_stage": 3.6
+  },
+  "pi": {
+    "inl_peak_lsb": 0.5,
+    "sigma_I_pct": 3.0
+  },
+  "link": {
+    "tx_swing_dBV": -4.436974992327127,
+    "ch_il_short": -3.6,
+    "ch_il_long": -8.9,
+    "ctle_gain": 10.8,
+    "signal_rx_short": 0.06302500767287356,
+    "signal_rx_long": -5.236974992327127,
+    "rx_sensitivity_dBV": -27.95880017344075,
+    "margin_short_dB": 30.321825181113624,
+    "margin_long_dB": 25.021825181113623
+  },
+  "mc": {
+    "eye_mean_mV": 724.2985882161782,
+    "eye_std_mV": 108.30407015623453,
+    "eye_min_mV": 425.6272594363691,
+    "pass_rate_pct": 100.0,
+    "rx_sensitivity_mV": 40.0,
+    "n_mc": 500,
+    "rms_jitter_mUI": 22.61492338621726
+  }
+}

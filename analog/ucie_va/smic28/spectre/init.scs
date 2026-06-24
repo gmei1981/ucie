@@ -1,0 +1,92 @@
+// ============================================================================
+// SMIC28 UCIe PHY — Spectre Initialization File
+// PDK: SMIC28HKCPlus, BSIM4 v4.5, VDD=0.9V core
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+// ============================================================================
+// SMIC28 PDK Paths
+// ============================================================================
+#define SMIC28_ROOT "/home/lib/SPDK28HKCPlusLG_0925_OA_CDS_V1.0_0/smic28hkcPluslg_0925_1P8M_7Ic_1TMc_ALPA1_oa_cds_2018_07_04_v1.0_0"
+#define SMIC28_MODELS SMIC28_ROOT "/models/spectre"
+
+// Include SMIC28 model library
+include SMIC28_MODELS "/l0028hkcplus_io25_v1p0_spe.lib" section=tt
+include SMIC28_MODELS "/l0028hkcplus_io25_v1p0_var_spe.ckt"
+include SMIC28_MODELS "/l0028hkcplus_io25_v1p0_res_spe.ckt"
+include SMIC28_MODELS "/l0028hkcplus_io25_v1p0_mom_spe.ckt"
+include SMIC28_MODELS "/l0028hkcplus_io25_v1p0_dio_spe.mdl"
+include SMIC28_MODELS "/l0028hkcplus_io25_v1p0_esd_dio_spe.ckt"
+include SMIC28_MODELS "/l0028hkcplus_io25_v1p0_esd_mos_spe.mdl"
+
+// ============================================================================
+// VerilogA Model Paths
+// ============================================================================
+#define VA_ROOT "../../models"
+ahdl_include VA_ROOT "/tx/tx_data_lane.va"
+ahdl_include VA_ROOT "/tx/tx_clock.va"
+ahdl_include VA_ROOT "/tx/tx_valid_track.va"
+ahdl_include VA_ROOT "/tx/tx_sideband.va"
+ahdl_include VA_ROOT "/channel/channel_s_param.va"
+ahdl_include VA_ROOT "/channel/crosstalk.va"
+ahdl_include VA_ROOT "/rx/rx_data_lane.va"
+ahdl_include VA_ROOT "/rx/rx_clock.va"
+ahdl_include VA_ROOT "/rx/dll_pi.va"
+ahdl_include VA_ROOT "/rx/cdr_digital.va"
+ahdl_include VA_ROOT "/rx/rx_sideband.va"
+ahdl_include VA_ROOT "/test/prbs_gen.va"
+ahdl_include VA_ROOT "/test/ber_checker.va"
+ahdl_include VA_ROOT "/test/jitter_injector.va"
+
+// ============================================================================
+// Global Parameters (SMIC28 Process)
+// ============================================================================
+parameters VDD_CORE   = 0.9     // Core supply voltage
+parameters VSS        = 0.0     // Ground
+parameters TEMP       = 27      // Temperature (°C)
+parameters VCM        = 0.45    // Common-mode = VDD/2
+parameters UI_PERIOD  = 62.5e-12 // 16 Gbps bit period
+parameters F_NYQUIST  = 8.0e9   // Nyquist frequency
+
+// SMIC28 device key parameters (for VerilogA models)
+parameters SMIC28_NMOS_FT   = 63.0e9  // fT peak @ 27°C
+parameters SMIC28_PMOS_FT   = 36.0e9  // fT peak @ 27°C
+parameters SMIC28_NMOS_VTH  = 0.488   // Vth0 for n09_ckt
+parameters SMIC28_PMOS_VTH  = 0.45    // Vth0 for p09_ckt (absolute)
+parameters SMIC28_GMID_MAX_N = 33.3   // (gm/id)max for NMOS
+parameters SMIC28_AVT       = 3.0e-9  // Pelgrom Avt (V·m)
+parameters SMIC28_FNOI      = 1e-24   // Flicker noise coefficient (Kf)
+parameters SMIC28_FNOA      = 1.0     // Flicker noise exponent (Af)
+
+// ============================================================================
+// Simulation Options
+// ============================================================================
+setoption1 options \
+    gmin=1e-14 \
+    reltol=1e-6 \
+    vabstol=1e-8 \
+    iabstol=1e-14 \
+    scale=0.9 \
+    temp=TEMP
+
+// Save nodes for eye diagram measurement
+save V(tx_dout_p) V(tx_dout_n)
+save V(ch_out_p) V(ch_out_n)
+save V(eq_out_p) V(eq_out_n)
+save V(rx_dout)
+save V(cdr_locked)
+
+// ============================================================================
+// Stimulus Definitions
+// ============================================================================
+
+// 100 MHz reference clock
+V_REF (ref_clk 0) vsource type=sine \
+    ampl=0.45 voff=0.45 freq=100e6
+
+// Power supply
+V_VDD (vdd 0) vsource dc=VDD_CORE
+
+// Reset pulse
+V_RST (rst_n 0) vsource type=pwl \
+    wave=[0 0  5n 0  5.1n VDD_CORE]

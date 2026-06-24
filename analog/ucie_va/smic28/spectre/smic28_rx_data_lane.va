@@ -1,0 +1,127 @@
+// RX Data Lane — SMIC28HKCPlus Enhanced
+// CTLE + StrongArm Sampler + Deskew with SMIC28 process parameters
+// Devices: n09_ckt (SVT NMOS), MOM caps, poly resistors
+// SMIC28 key params: gm≈4mS/stage, Avt=3mV·μm, flicker corner=5MHz
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module rx_data_lane_smic28 (
+    output dout,                   // Recovered data
+    input  vin_p, vin_n,          // Differential input
+    input  clk,                   // Sampling clock
+    input  deskew_phase,          // Per-lane deskew control
+    input  ctle_ctl,              // CTLE enable
+    input  offset_cal,            // Auto-zero offset value
+    output eye_monitor            // Eye monitor output
+);
+    electrical dout, vin_p, vin_n, clk, deskew_phase;
+    electrical ctle_ctl, offset_cal, eye_monitor;
+
+    // SMIC28 Process Parameters
+    parameter real vdd           = 0.9;
+    parameter real v_cm          = 0.45;
+    parameter real z_in          = 50.0;      // Input impedance
+    parameter real v_sensitivity = 40e-3;     // 40mV sensitivity
+    parameter real sigma_offset  = 3e-3;      // 3mV residual offset (AZ)
+    parameter real avt           = 3.0e-9;    // Pelgrom Avt
+    parameter real corner_dly    = 1.0;       // PVT corner
+
+    // CTLE parameters (3-stage inductor-peaking, 0.9V)
+    parameter real ctle_peaking  = 3.6;       // dB per stage
+    parameter real ctle_stages   = 3;
+    parameter real f_nyquist     = 8.0e9;
+    parameter real ctle_gm       = 4.0e-3;    // 4mS per stage (n09_ckt W=8μm)
+    parameter real ctle_noise_f  = 2.0e-9;    // Input-referred noise (V/√Hz)
+
+    // Sampler parameters (StrongArm, n09_ckt)
+    parameter real sampler_tau   = 4.0e-12;   // 4ps regeneration (fT=63GHz)
+    parameter real sampler_noise = 0.5e-3;    // 0.5mV RMS input noise
+    parameter real deskew_step   = 16e-3;     // 16mUI per step
+    parameter real deskew_range  = 0.22;      // ±0.22 UI
+
+    // Internal state
+    real diff_in, eq_out, sample_val;
+    real deskew_delay, offset_corr;
+    real ctle_gain, peaking_linear;
+    integer dout_val, seed;
+    real prev_sample;
+
+    analog begin
+        @(initial_step) begin
+            diff_in = 0.0; eq_out = 0.0; sample_val = 0.0;
+            deskew_delay = 0.0; offset_corr = 0.0;
+            dout_val = 0; prev_sample = 0.0;
+            seed = 33333 + $random;
+            peaking_linear = pow(10.0, ctle_peaking / 20.0) - 1.0;
+        end
+
+        // ============================================================
+        // CTLE Transfer Function (SMIC28 Process-Aware)
+        // H(s) = (s + ωz) / (s + ωp) * (ωp/ωz) per stage
+        // ωz determines peaking frequency
+        // ωp/ωz = 10^(peaking_dB/20) determines peaking amount
+        // DC gain = 1 (0 dB), HF gain = 10^(peaking_dB/20)
+        //
+        // SMIC28 corner effects:
+        // - Resistor ±15% → ωz/ωp shift ±10%
+        // - Cap ±10% → ωz/ωp shift ±5%
+        // - gm ±20% (corner) → overall gain variation
+        // ============================================================
+        diff_in = V(vin_p) - V(vin_n);
+
+        if (V(ctle_ctl) > v_cm) begin
+            // Per-stage peaking with SMIC28 gm
+            ctle_gain = pow(1.0 + peaking_linear, ctle_stages);
+            // Corner scaling: faster corner → higher gm → more peaking
+            ctle_gain = ctle_gain * (1.0 / sqrt(corner_dly));
+            eq_out = diff_in * ctle_gain;
+            // Add SMIC28 device noise (thermal + flicker)
+            eq_out = eq_out + ctle_noise_f * sqrt(f_nyquist) * $rdist_normal(seed, 0.0, 1.0);
+        end else begin
+            eq_out = diff_in;
+        end
+
+        // ============================================================
+        // Auto-Zero Offset Correction (SMIC28 mismatch-aware)
+        // σ_offset = Avt/√(W·L) for input pair
+        // After AZ: residual ≈ 3-5mV
+        // ============================================================
+        offset_corr = V(offset_cal);
+        // Add residual mismatch (static per-instance)
+        offset_corr = offset_corr + sigma_offset * $rdist_normal(seed + 100, 0.0, 1.0);
+
+        // ============================================================
+        // Deskew Phase Adjustment
+        // ============================================================
+        if (V(deskew_phase) > 0.0) begin
+            deskew_delay = V(deskew_phase) * deskew_range * 62.5e-12;
+        end
+
+        // ============================================================
+        // StrongArm Sampler (n09_ckt-based)
+        // Regeneration time: τ = CL/gm ≈ 4ps @ 63GHz fT
+        // 3τ ≈ 12ps for reliable decision (< 0.2 UI margin)
+        // Auto-zero cycle: ~1μs (CDR-controlled)
+        // ============================================================
+        @(cross(V(clk) - v_cm, +1, deskew_delay)) begin
+            diff_in = V(vin_p) - V(vin_n) + offset_corr;
+            sample_val = diff_in;
+            prev_sample = sample_val;
+
+            // StrongArm decision with SMIC28 noise
+            if (diff_in > v_sensitivity) begin
+                dout_val = 1;
+            end else if (diff_in < -v_sensitivity) begin
+                dout_val = 0;
+            end
+            // Metastability: if |diff_in| < v_sensitivity, hold previous
+        end
+
+        // ============================================================
+        // Outputs
+        // ============================================================
+        V(dout) <+ transition(dout_val ? vdd : 0.0, 0.0, 5e-12, 5e-12);
+        V(eye_monitor) <+ v_cm + eq_out;
+    end
+endmodule

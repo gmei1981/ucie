@@ -1,0 +1,139 @@
+* ============================================================================
+* UCIe 16G PHY @ SMIC28 — AMS Mixed-Signal Top-Level Netlist
+* Tier 1: All VerilogA (baseline)
+* Tier 2: CTLE + VCO schematic, rest VerilogA (intermediate)
+* Tier 3: CTLE + VCO + TX + Sampler schematic (full)
+* 
+* Configuration switches:
+* USE_SCHEMATIC_CTLE  = 0/1
+* USE_SCHEMATIC_VCO   = 0/1
+* USE_SCHEMATIC_TX    = 0/1
+* USE_SCHEMATIC_RX    = 0/1
+* ============================================================================
+
+* ============================================================================
+* Includes
+* ============================================================================
+
+* Schematic netlists (conditionally included)
+* include "../pll/lc_vco_8ghz.scs"    // USE_SCHEMATIC_VCO=1
+* include "../rx/ctle_3stage.scs"     // USE_SCHEMATIC_CTLE=1
+
+* ============================================================================
+* Configuration Parameters
+* ============================================================================
+
+* ============================================================================
+* Testbench Signals
+* ============================================================================
+
+* === Top-level nets ===
+* TX
+
+* Channel
+
+* RX
+
+* CDR
+
+* Control
+
+* BER
+
+* === Power ===
+
+* ============================================================================
+* Top-Level Stimulus
+* ============================================================================
+
+* 100 MHz Reference Clock
+
+* Power Supply
+
+* Reset
+
+* Jitter Control
+
+* CTLE, Deskew, Offset controls
+
+* ============================================================================
+* PRBS-31 Generator (always VerilogA)
+* ============================================================================
+
+* ============================================================================
+* TX Clock: Conditional — VCO VerilogA or Schematic
+* ============================================================================
+* SMIC28 LC-VCO + CML Divider (schematic)
+* VerilogA behavioral VCO
+
+* ============================================================================
+* Jitter Injector (always VerilogA)
+* ============================================================================
+
+* ============================================================================
+* TX Data Lane: Conditional
+* ============================================================================
+* SMIC28 SST driver (schematic — to be implemented)
+* VerilogA behavioral TX
+
+* ============================================================================
+* Channel (always VerilogA for speed)
+* Select short (10mm) or long (25mm) reach
+* ============================================================================
+* Short reach
+
+* Long reach (worst case — use for stress testing)
+
+* Manual selection: tie to long reach for worst-case
+
+* ============================================================================
+* RX CTLE + Sampler: Conditional
+* ============================================================================
+* SMIC28 3-stage CTLE (schematic)
+* VerilogA behavioral CTLE (inside rx_data_lane)
+* Pass channel output directly to RX data lane
+
+* RX Data Lane (contains CTLE + Sampler + Deskew internally)
+
+* ============================================================================
+* DLL + Phase Interpolator (VerilogA — replace with schematic later)
+* ============================================================================
+
+* ============================================================================
+* Bang-Bang CDR (Digital VerilogA — always behavioral)
+* ============================================================================
+
+* ============================================================================
+* BER Checker (always VerilogA)
+* ============================================================================
+
+
+* ============================================================================
+* Analysis
+* ============================================================================
+
+* Transient: 2μs for eye diagram + CDR lock
+
+* Eye diagram measurement
+* Use Spectre eye diagram functions or post-process in Python
+* eyeDiagram V(rx_eye_mon) period=125e-12
+
+* PSS for periodic steady-state (if using periodic pattern)
+* pss_e2e pss fund=16e9 harms=7
+
+* Save critical signals
+
+
+* ============================================================================
+* Measurements
+* ============================================================================
+
+* Eye height at RX input (after CTLE)
+
+* Eye width at RX input
+
+* CDR lock time
+
+* BER at end of simulation
+
+* Phase error after lock

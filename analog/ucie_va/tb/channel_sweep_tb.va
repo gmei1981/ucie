@@ -1,0 +1,52 @@
+// UCIe Channel Sweep Testbench — Phase 2
+// Sweeps channel length from 5 mm to 30 mm
+// Measures eye height and eye width at RX input (before CTLE)
+// Verifies spec: eye height ≥ 40 mV, eye width ≥ 0.65 UI after EQ
+//
+// Test Configuration:
+//   PRBS-31 → TX (ideal) → Channel(variable length) → Eye Monitor
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module channel_sweep_tb;
+    // === Supplies ===
+    electrical vdd, gnd;
+    ground gnd;
+
+    // === TX Signals ===
+    electrical tx_din, tx_dout_p, tx_dout_n;
+    electrical tx_clk_p, tx_clk_n;
+    electrical tx_clk_ph1, tx_clk_ph2, tx_clk_ph3, tx_clk_ph4;
+    electrical ref_clk;
+
+    // === Channel Under Test Signals ===
+    electrical ch_short_out_p, ch_short_out_n;
+    electrical ch_long_out_p, ch_long_out_n;
+    electrical ch_sweep_out_p, ch_sweep_out_n;
+
+    // === Crosstalk Test Signals ===
+    electrical aggr_dp[0:7], aggr_dn[0:7];
+    electrical xtalk_out_p, xtalk_out_n;
+
+    // === Control ===
+    electrical rst_n;
+
+    // === Measurement Results ===
+    real eye_h_short, eye_w_short;
+    real eye_h_long,  eye_w_long;
+    real eye_h_sweep[0:5], eye_w_sweep[0:5];  // 6 sweep points: 5,10,15,20,25,30mm
+    real sweep_length[0:5];
+    integer sw;
+
+    analog begin
+        // Power
+        V(vdd)    <+ 0.9;
+        V(gnd)    <+ 0.0;
+        V(ref_clk) <+ 0.45 + 0.45 * sin(2.0 * `M_PI * 100.0e6 * $abstime);
+        V(rst_n)  <+ ($abstime < 5.0e-9) ? 0.0 : 0.9;
+
+        // TX clock wired to channel clock input (not used by channel, but for eye ref)
+        // Aggressor signals for crosstalk test: tie to PRBS-like activity
+    end
+endmodule

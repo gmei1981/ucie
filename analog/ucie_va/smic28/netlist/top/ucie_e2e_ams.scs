@@ -1,0 +1,236 @@
+// ============================================================================
+// UCIe 16G PHY @ SMIC28 — AMS Mixed-Signal Top-Level Netlist
+// Tier 1: All VerilogA (baseline)
+// Tier 2: CTLE + VCO schematic, rest VerilogA (intermediate)
+// Tier 3: CTLE + VCO + TX + Sampler schematic (full)
+//
+// Configuration switches:
+//   USE_SCHEMATIC_CTLE  = 0/1
+//   USE_SCHEMATIC_VCO   = 0/1
+//   USE_SCHEMATIC_TX    = 0/1
+//   USE_SCHEMATIC_RX    = 0/1
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+// ============================================================================
+// Includes
+// ============================================================================
+include "../../spectre/init.scs"
+include "../../spectre/corners.scs"
+
+// Schematic netlists (conditionally included)
+// include "../pll/lc_vco_8ghz.scs"    // USE_SCHEMATIC_VCO=1
+// include "../rx/ctle_3stage.scs"     // USE_SCHEMATIC_CTLE=1
+
+// ============================================================================
+// Configuration Parameters
+// ============================================================================
+parameters USE_SCHEMATIC_CTLE = 0  // 0=VerilogA, 1=schematic
+parameters USE_SCHEMATIC_VCO  = 0
+parameters USE_SCHEMATIC_TX   = 0
+parameters USE_SCHEMATIC_RX   = 0
+
+// ============================================================================
+// Testbench Signals
+// ============================================================================
+
+// === Top-level nets ===
+// TX
+net tx_din, tx_dout_p, tx_dout_n
+net tx_dout_pre_p, tx_dout_pre_n
+net tx_clk_p, tx_clk_n
+net tx_clk_ph1, tx_clk_ph2, tx_clk_ph3, tx_clk_ph4
+
+// Channel
+net ch_short_out_p, ch_short_out_n
+net ch_long_out_p, ch_long_out_n
+net ch_out_p, ch_out_n
+
+// RX
+net rx_dout
+net rx_clk_buf_p, rx_clk_buf_n
+net rx_eye_mon
+net rx_deskew, rx_ctle_ctl, rx_offset_cal
+
+// CDR
+net pi_code<0:5>, quad_sel<0:1>
+net cdr_locked, phase_error_out, jitter_tol_mon
+net pi_clk_out, pi_mon
+
+// Control
+net ref_clk, jittered_clk, rst_n
+net jitter_ctl, jitter_type, dj_freq, jitter_mon
+net prbs_locked, ber_locked, ber_pass
+
+// BER
+net ber, ber_err_cnt, ber_bit_cnt
+
+// === Power ===
+net vdd, vss
+
+// ============================================================================
+// Top-Level Stimulus
+// ============================================================================
+
+// 100 MHz Reference Clock
+V_REF (ref_clk 0) vsource type=sine ampl=0.45 voff=0.45 freq=100e6
+
+// Power Supply
+V_VDD (vdd 0) vsource dc=VDD_CORE
+V_VSS (vss 0) vsource dc=0.0
+
+// Reset
+V_RST (rst_n 0) vsource type=pwl \
+    wave=[0 0  5n 0  5.1n VDD_CORE]
+
+// Jitter Control
+V_JCTL (jitter_ctl 0) vsource dc=0.45  // 50% jitter
+V_JTYPE (jitter_type 0) vsource dc=0.6 // DJ+RJ
+V_DJFREQ (dj_freq 0) vsource dc=0.45  // ~500 MHz
+
+// CTLE, Deskew, Offset controls
+V_CTLE (rx_ctle_ctl 0) vsource dc=VDD_CORE  // CTLE enabled
+V_DESKEW (rx_deskew 0) vsource dc=0.63      // 70% deskew
+V_OFFSET (rx_offset_cal 0) vsource dc=0.0
+
+// ============================================================================
+// PRBS-31 Generator (always VerilogA)
+// ============================================================================
+I_PRBS (tx_din ref_clk rst_n prbs_locked) prbs_gen_31
+
+// ============================================================================
+// TX Clock: Conditional — VCO VerilogA or Schematic
+// ============================================================================
+if USE_SCHEMATIC_VCO then
+    // SMIC28 LC-VCO + CML Divider (schematic)
+    I_TX_CLK (tx_clk_p tx_clk_n \
+              tx_clk_ph1 tx_clk_ph2 tx_clk_ph3 tx_clk_ph4 \
+              vdd vss) lc_vco_8ghz_top
+else
+    // VerilogA behavioral VCO
+    I_TX_CLK (tx_clk_p tx_clk_n \
+              tx_clk_ph1 tx_clk_ph2 tx_clk_ph3 tx_clk_ph4 \
+              ref_clk rst_n) tx_clock \
+        freq_nom=8.0e9 v_swing=0.4
+
+// ============================================================================
+// Jitter Injector (always VerilogA)
+// ============================================================================
+I_JITTER (jittered_clk tx_clk_p jitter_ctl jitter_type dj_freq jitter_mon) \
+    jitter_injector
+
+// ============================================================================
+// TX Data Lane: Conditional
+// ============================================================================
+if USE_SCHEMATIC_TX then
+    // SMIC28 SST driver (schematic — to be implemented)
+    I_TX (tx_dout_p tx_dout_n tx_din jittered_clk vdd vss) tx_sst_smic28
+else
+    // VerilogA behavioral TX
+    I_TX (tx_dout_p tx_dout_n tx_din jittered_clk vss \
+          tx_dout_pre_p tx_dout_pre_n) tx_data_lane \
+        v_swing=0.6 z_out=30.0 tj_total=0.096 dj_pp=0.048 \
+        rj_rms=0.008 dcd=0.02
+
+// ============================================================================
+// Channel (always VerilogA for speed)
+// Select short (10mm) or long (25mm) reach
+// ============================================================================
+// Short reach
+I_CH_SHORT (ch_short_out_p ch_short_out_n tx_dout_p tx_dout_n) channel_short
+
+// Long reach (worst case — use for stress testing)
+I_CH_LONG (ch_long_out_p ch_long_out_n tx_dout_p tx_dout_n) channel_long
+
+// Manual selection: tie to long reach for worst-case
+E_CH_P (ch_out_p 0 ch_long_out_p 0) vcvs gain=1.0
+E_CH_N (ch_out_n 0 ch_long_out_n 0) vcvs gain=1.0
+
+// ============================================================================
+// RX CTLE + Sampler: Conditional
+// ============================================================================
+if USE_SCHEMATIC_CTLE then
+    // SMIC28 3-stage CTLE (schematic)
+    I_CTLE (eq_out_p eq_out_n ch_out_p ch_out_n vdd vss) ctle_3stage_top
+else
+    // VerilogA behavioral CTLE (inside rx_data_lane)
+    // Pass channel output directly to RX data lane
+    E_EQ_P (eq_out_p 0 ch_out_p 0) vcvs gain=1.0
+    E_EQ_N (eq_out_n 0 ch_out_n 0) vcvs gain=1.0
+
+// RX Data Lane (contains CTLE + Sampler + Deskew internally)
+I_RX (rx_dout eq_out_p eq_out_n pi_clk_out \
+      rx_deskew rx_ctle_ctl rx_offset_cal rx_eye_mon) rx_data_lane \
+    z_in=50.0 v_sensitivity=40e-3
+
+// ============================================================================
+// DLL + Phase Interpolator (VerilogA — replace with schematic later)
+// ============================================================================
+I_PI (pi_clk_out tx_clk_ph1 tx_clk_ph2 tx_clk_ph3 tx_clk_ph4 \
+      pi_code quad_sel rst_n pi_mon) dll_pi
+
+// ============================================================================
+// Bang-Bang CDR (Digital VerilogA — always behavioral)
+// ============================================================================
+I_CDR (pi_code quad_sel rx_dout pi_clk_out rst_n \
+       cdr_locked phase_error_out jitter_tol_mon) cdr_digital
+
+// ============================================================================
+// BER Checker (always VerilogA)
+// ============================================================================
+I_BER (rx_dout pi_clk_out rst_n ber ber_err_cnt ber_bit_cnt \
+       ber_locked ber_pass) ber_checker target_ber=1.0e-15
+
+
+// ============================================================================
+// Analysis
+// ============================================================================
+
+// Transient: 2μs for eye diagram + CDR lock
+tran_e2e tran stop=200n errpreset=moderate
+
+// Eye diagram measurement
+// Use Spectre eye diagram functions or post-process in Python
+// eyeDiagram V(rx_eye_mon) period=125e-12
+
+// PSS for periodic steady-state (if using periodic pattern)
+// pss_e2e pss fund=16e9 harms=7
+
+// Save critical signals
+save V(tx_dout_p) V(tx_dout_n)
+save V(ch_out_p) V(ch_out_n)
+save V(eq_out_p) V(eq_out_n)
+save V(rx_dout) V(rx_eye_mon)
+save V(pi_clk_out) V(cdr_locked) V(phase_error_out)
+save V(ber) V(ber_pass)
+save V(pi_code<0:5>) V(quad_sel<0:1>)
+
+
+// ============================================================================
+// Measurements
+// ============================================================================
+
+// Eye height at RX input (after CTLE)
+meas tran eye_h_rx \
+    eyeHeight V(rx_eye_mon) \
+    period=125e-12  // 2 UI eye
+
+// Eye width at RX input
+meas tran eye_w_rx \
+    eyeWidth V(rx_eye_mon) \
+    period=125e-12
+
+// CDR lock time
+meas tran cdr_lock \
+    when V(cdr_locked) cross 0.45 rise=1 \
+    from=0
+
+// BER at end of simulation
+meas tran ber_final \
+    avg V(ber) \
+    from=180n to=200n
+
+// Phase error after lock
+meas tran phase_err_final \
+    avg V(phase_error_out) \
+    from=180n to=200n

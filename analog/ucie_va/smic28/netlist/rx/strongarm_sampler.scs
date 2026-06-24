@@ -1,0 +1,153 @@
+// ============================================================================
+// SMIC28 StrongArm Sampler — Transistor-Level
+// Architecture: 2-stage StrongArm + SR Latch + Auto-Zero
+// Devices: n09_ckt input pair (high fT), p09_ckt cross-coupled load
+// Spec: sensitivity ≤ 40mV, τ_regen ≈ 4ps, offset < 5mV after AZ
+//
+// SMIC28 sizing (from UCIe_design.md §3):
+//   - Input pair: n09_ckt, W=6μm, L=0.18μm, fingers=4
+//   - Cross-coupled: n09_ckt + p09_ckt (2-stage for gain)
+//   - Auto-zero cap: MOM 50fF
+//   - Reset switches: n09_ckt minimum size
+//   - Offset: σ ≈ Avt/√(W·L) ≈ 3mV·μm / √(6·0.18) ≈ 2.8mV
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+// ============================================================================
+// StrongArm Latch (Single Stage)
+// ============================================================================
+
+subckt strongarm_latch (out_p out_n clk inp inn vdd vss)
+    parameters w_input=6u  l_input=0.18u  nf_input=4
+    parameters w_ncross=4u l_ncross=0.18u nf_ncross=2
+    parameters w_pcross=6u l_pcross=0.18u nf_pcross=3
+
+    // Input differential pair (n09_ckt SVT for best fT)
+    M_INP (tail_p out_n inp  vss) n09_ckt w=w_input l=l_input nf=nf_input
+    M_INN (tail_n out_p inn  vss) n09_ckt w=w_input l=l_input nf=nf_input
+
+    // Clock tail switch
+    M_TAILP (vss clk tail_p vss) n09_ckt w=w_input*2 l=l_input nf=nf_input*2
+    M_TAILN (vss clk tail_n vss) n09_ckt w=w_input*2 l=l_input nf=nf_input*2
+
+    // NMOS cross-coupled pair (positive feedback)
+    M_NXP (out_p out_n vss vss) n09_ckt w=w_ncross l=l_ncross nf=nf_ncross
+    M_NXN (out_n out_p vss vss) n09_ckt w=w_ncross l=l_ncross nf=nf_ncross
+
+    // PMOS cross-coupled pair (pull-up, positive feedback)
+    M_PXP (out_p out_n vdd vdd) p09_ckt w=w_pcross l=l_pcross nf=nf_pcross
+    M_PXN (out_n out_p vdd vdd) p09_ckt w=w_pcross l=l_pcross nf=nf_pcross
+
+    // Reset switches (pre-charge to VDD/2 when clk=0)
+    M_RSTP (out_p rst vdd vdd) p09_ckt w=2u l=0.18u nf=1
+    M_RSTN (out_n rst vdd vdd) p09_ckt w=2u l=0.18u nf=1
+    M_RST_EQ (out_p out_n rst vdd) p09_ckt w=2u l=0.18u nf=1  // Equalization
+ends strongarm_latch
+
+
+// ============================================================================
+// Auto-Zero Offset Correction
+// ============================================================================
+
+subckt autozero (in_p in_n corr_p corr_n az_clk vdd vss)
+    parameters c_az=50f  // Auto-zero storage cap
+
+    // NMOS switches for AZ
+    M_SW1 (in_p az_clk samp_p vss) n09_ckt w=4u l=0.18u nf=2
+    M_SW2 (in_n az_clk samp_n vss) n09_ckt w=4u l=0.18u nf=2
+
+    // Storage capacitors (MOM, hold offset correction voltage)
+    C_AZP (corr_p vss) mom_2t_ckt lr=8u wr=8u m=1  // ~50fF
+    C_AZN (corr_n vss) mom_2t_ckt lr=8u wr=8u m=1
+
+    // Correction injection (PMOS source follower)
+    M_CORRP (corr_p az_clk in_p vss) n09_ckt w=2u l=0.18u nf=1
+    M_CORRN (corr_n az_clk in_n vss) n09_ckt w=2u l=0.18u nf=1
+
+    // AZ clock buffer (inverted: AZ active when az_clk=high)
+    M_BUF1 (az_clk_inv az_clk vdd vdd) p09_ckt w=2u l=0.18u nf=1
+    M_BUF2 (az_clk_inv az_clk vss vss) n09_ckt w=1u l=0.18u nf=1
+ends autozero
+
+
+// ============================================================================
+// 2-Stage StrongArm + SR Latch Sampler
+// ============================================================================
+
+subckt sampler_strongarm_top (dout din_p din_n clk az_clk vdd vss)
+    // Stage 1: Coarse quantization (high gain, moderate offset)
+    I_STG1 (st1_p st1_n clk din_p din_n vdd vss) strongarm_latch \
+        w_input=6u l_input=0.18u nf_input=4 \
+        w_ncross=4u l_ncross=0.18u nf_ncross=2 \
+        w_pcross=6u l_pcross=0.18u nf_pcross=3
+
+    // Auto-zero correction loop
+    I_AZ (din_p din_n az_corr_p az_corr_n az_clk vdd vss) autozero
+
+    // Stage 2: Fine quantization (lower gain, high speed)
+    I_STG2 (st2_p st2_n clk st1_p st1_n vdd vss) strongarm_latch \
+        w_input=4u l_input=0.18u nf_input=2 \
+        w_ncross=2u l_ncross=0.18u nf_ncross=1 \
+        w_pcross=3u l_pcross=0.18u nf_pcross=2
+
+    // SR Latch (hold decision until next sample)
+    // Cross-coupled NAND gates
+    M_SR1_N1 (sr_q   st2_p vdd vdd) p09_ckt w=1u l=0.18u nf=1
+    M_SR1_N2 (sr_q   st2_p mid  vss) n09_ckt w=1u l=0.18u nf=1
+    M_SR1_P1 (mid    sr_n vdd vdd) p09_ckt w=1u l=0.18u nf=1
+    M_SR1_P2 (mid    sr_n vss vss) n09_ckt w=1u l=0.18u nf=1
+
+    M_SR2_N1 (sr_n   st2_n vdd vdd) p09_ckt w=1u l=0.18u nf=1
+    M_SR2_N2 (sr_n   st2_n sr_q vss) n09_ckt w=1u l=0.18u nf=1
+    M_SR2_P1 (mid2   sr_q vdd vdd) p09_ckt w=1u l=0.18u nf=1
+    M_SR2_P2 (mid2   sr_q vss vss) n09_ckt w=1u l=0.18u nf=1
+
+    // Output buffer (tapered inverter chain)
+    M_BUF1_P (dout_buf sr_q vdd vdd) p09_ckt w=2u l=0.18u nf=1
+    M_BUF1_N (dout_buf sr_q vss vss) n09_ckt w=1u l=0.18u nf=1
+    M_BUF2_P (dout dout_buf vdd vdd) p09_ckt w=4u l=0.18u nf=2
+    M_BUF2_N (dout dout_buf vss vss) n09_ckt w=2u l=0.18u nf=1
+ends sampler_strongarm_top
+
+
+// ============================================================================
+// Sampler Testbench
+// ============================================================================
+
+// Instance
+I_SAMPLER (dout din_p din_n clk az_clk vdd vss) sampler_strongarm_top
+
+// Supplies
+V_VDD (vdd 0) vsource dc=0.9
+V_VSS (vss 0) vsource dc=0.0
+
+// Clock: 16 GHz (62.5ps period)
+V_CLK (clk 0) vsource type=pulse \
+    v1=0 v2=0.9 \
+    period=62.5e-12 \
+    rise=5e-12 fall=5e-12 \
+    width=26.25e-12
+
+// Auto-zero clock: ~1 MHz (1μs period, CDR controlled)
+V_AZCLK (az_clk 0) vsource type=pulse \
+    v1=0 v2=0.9 \
+    period=1e-6 \
+    rise=100e-12 fall=100e-12 \
+    width=100e-9
+
+// Input: differential DC sweep for offset measurement
+V_INP (din_p 0) vsource dc=0.455
+V_INN (din_n 0) vsource dc=0.445
+
+// Transient analysis
+tran_sampler tran stop=10n errpreset=conservative
+
+// Monte Carlo for offset
+// mc_sampler montecarlo numruns=500 variations=process+mismatch
+
+// Measurements
+meas tran t_regenerate \
+    trig when V(st1_p) cross 0.45 rise=1 \
+    targ when V(dout) cross 0.45 rise=1
+
+save V(dout) V(st1_p) V(st1_n) V(st2_p) V(st2_n)

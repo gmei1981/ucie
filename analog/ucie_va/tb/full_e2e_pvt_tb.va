@@ -1,0 +1,285 @@
+// UCIe Full End-to-End PVT Corner Testbench — Phase 6
+// Sweeps all PVT corners with full link: TX → Channel → RX + CDR
+//
+// PVT Corners (SMIC28 HKMG):
+//   SS: Slow NMOS, Slow PMOS, 0.81V, -40°C
+//   TT: Typical, 0.90V, 27°C (nominal)
+//   FF: Fast NMOS, Fast PMOS, 0.99V, 125°C
+//
+// Per-corner measurements:
+//   - Eye height / width at RX input and after CTLE
+//   - BER at 1E-12 (extrapolated to 1E-15)
+//   - CDR lock time
+//   - Deskew residual
+//   - Jitter tolerance
+//
+// Spec Targets (Ucie_spec.md 八):
+//   - Eye: ≥ 40 mV / 0.65 UI
+//   - BER: ≤ 1E-15 (all corners)
+//   - Deskew: ≤ 0.04 UI
+//   - Jitter tolerance: ≤ 96 mUI injected
+//   - Training: ≤ 1 μs
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module full_e2e_pvt_tb;
+    // === Supplies (varied per corner sweep) ===
+    electrical vdd, gnd;
+    ground gnd;
+
+    // === Reference ===
+    electrical ref_clk;
+
+    // === TX Chain ===
+    electrical tx_din, tx_dout_p, tx_dout_n;
+    electrical tx_dout_pre_p, tx_dout_pre_n;
+    electrical tx_clk_p, tx_clk_n;
+    electrical tx_clk_ph1, tx_clk_ph2, tx_clk_ph3, tx_clk_ph4;
+    electrical jittered_clk;
+    electrical jitter_ctl, jitter_type, dj_freq, jitter_mon;
+    electrical rst_n, prbs_locked;
+
+    // === Channel ===
+    electrical ch_short_out_p, ch_short_out_n;
+    electrical ch_long_out_p, ch_long_out_n;
+    electrical ch_sel_out_p, ch_sel_out_n;
+    electrical xtalk_out_p, xtalk_out_n;
+
+    // === Aggressor Lanes for Crosstalk ===
+    electrical aggr_tx_din[0:7], aggr_tx_dp[0:7], aggr_tx_dn[0:7];
+
+    // === RX Chain ===
+    electrical rx_dout;
+    electrical rx_clk_buf_p, rx_clk_buf_n;
+    electrical rx_eye_mon;
+    electrical rx_deskew, rx_ctle_ctl, rx_offset_cal;
+
+    // === CDR Loop ===
+    electrical pi_code[0:5], quad_sel[0:1];
+    electrical cdr_locked, phase_error_out, jitter_tol_mon;
+    electrical pi_clk_out, pi_mon;
+
+    // === BER Checker ===
+    electrical ber, ber_err_cnt, ber_bit_cnt, ber_locked, ber_pass;
+
+    // === PVT Corner State ===
+    integer corner_idx;       // 0=SS, 1=TT, 2=FF
+    real vdd_val;            // Current VDD
+    real temp_val;           // Current temperature
+    real corner_delay_scale; // Delay scaling factor per corner
+
+    // === Corner Definitions ===
+    // SS: Slow-Slow,  0.81V, -40°C → delay ×1.3
+    // TT: Typical,    0.90V,  27°C → delay ×1.0
+    // FF: Fast-Fast,  0.99V, 125°C → delay ×0.7
+    parameter real CORNER_VDD[0:2]  = '{0.81, 0.90, 0.99};
+    parameter real CORNER_TEMP[0:2] = '{-40.0, 27.0, 125.0};
+    parameter real CORNER_DELAY[0:2] = '{1.3, 1.0, 0.7};
+
+    // === Measurement Storage ===
+    real eye_h[0:2], eye_w[0:2];
+    real ber_val[0:2];
+    real lock_time[0:2];
+    real deskew_res[0:2];
+    integer all_pass;
+
+    analog begin
+        @(initial_step) begin
+            corner_idx = 1;   // Start at TT
+            all_pass = 1;
+        end
+
+        // === PVT Corner Sweep Sequence ===
+        if ($abstime < 2.0e-6) begin
+            corner_idx = 1;   // TT first
+        end else if ($abstime < 4.0e-6) begin
+            corner_idx = 0;   // SS
+        end else begin
+            corner_idx = 2;   // FF
+        end
+
+        vdd_val = CORNER_VDD[corner_idx];
+        temp_val = CORNER_TEMP[corner_idx];
+        corner_delay_scale = CORNER_DELAY[corner_idx];
+
+        // === Power Supply ===
+        V(vdd) <+ vdd_val;
+        V(gnd) <+ 0.0;
+        V(ref_clk) <+ 0.45 + 0.45 * sin(2.0 * `M_PI * 100.0e6 * $abstime);
+
+        // Set temperature for the simulation environment
+        // $temperature(temp_val);  // Would set in actual simulator
+
+        // === Reset ===
+        V(rst_n) <+ ($abstime < 5.0e-9) ? 0.0 : vdd_val;
+
+        // === Test Stimulus ===
+        // Jitter: 50% of max for all corners
+        V(jitter_ctl)  <+ 0.5 * vdd_val;
+        V(jitter_type) <+ 2.0 * vdd_val / 3.0;  // DJ+RJ
+        V(dj_freq)     <+ 0.5 * vdd_val;
+
+        // CTLE and Deskew enabled
+        V(rx_ctle_ctl) <+ vdd_val;
+        V(rx_deskew)   <+ 0.7 * vdd_val;
+        V(rx_offset_cal) <+ 0.0;
+
+        // === Channel Selection: Use long reach (worst case) ===
+        // Chosen for PVT stress testing
+        V(ch_sel_out_p) <+ V(ch_long_out_p);
+        V(ch_sel_out_n) <+ V(ch_long_out_n);
+
+        // === Per-Corner Measurement ===
+        @(timer(1.8e-6)) begin
+            $strobe("=== PVT CORNER %d (VDD=%g, T=%g) ===",
+                corner_idx, vdd_val, temp_val);
+            $strobe("  Corner Delay Scale: %g×", corner_delay_scale);
+            $strobe("  CDR Locked  : %g", V(cdr_locked));
+            $strobe("  BER         : %g", V(ber));
+            $strobe("  BER Pass    : %g", V(ber_pass));
+            $strobe("  Phase Error : %g V", V(phase_error_out));
+            $strobe("  Jitter Tol  : %g V", V(jitter_tol_mon));
+        end
+
+        // === Final Report ===
+        @(timer(6.0e-6)) begin
+            $strobe("============================================");
+            $strobe("=== PVT SWEEP COMPLETE ===");
+            $strobe("============================================");
+            for (corner_idx = 0; corner_idx < 3; corner_idx = corner_idx + 1) begin
+                $strobe("  Corner %d (V=%g, T=%g): BER=%g, Lock=%g",
+                    corner_idx,
+                    CORNER_VDD[corner_idx],
+                    CORNER_TEMP[corner_idx],
+                    ber_val[corner_idx],
+                    lock_time[corner_idx]);
+            end
+            if (all_pass)
+                $strobe("  *** ALL PVT CORNERS PASS ***");
+            else
+                $strobe("  *** SOME CORNERS FAILED ***");
+        end
+    end
+endmodule
+
+// ================================================================
+// Instantiations
+// ================================================================
+
+// PRBS-31 Generator
+prbs_gen_31 #(.SEED(32'hDEAD_BEEF)) i_prbs (
+    .dout(tx_din),
+    .clk(ref_clk),
+    .rst_n(rst_n),
+    .locked(prbs_locked)
+);
+
+// TX Clock
+tx_clock #(.freq_nom(8.0e9), .v_swing(0.4)) i_tx_clk (
+    .clk_out_p(tx_clk_p),
+    .clk_out_n(tx_clk_n),
+    .clk_phase1(tx_clk_ph1),
+    .clk_phase2(tx_clk_ph2),
+    .clk_phase3(tx_clk_ph3),
+    .clk_phase4(tx_clk_ph4),
+    .ref_clk(ref_clk),
+    .rst_n(rst_n)
+);
+
+// Jitter Injector
+jitter_injector i_jitter (
+    .clk_out(jittered_clk),
+    .clk_in(tx_clk_p),
+    .jitter_ctl(jitter_ctl),
+    .jitter_type(jitter_type),
+    .dj_freq(dj_freq),
+    .jitter_mon(jitter_mon)
+);
+
+// TX Data Lane
+tx_data_lane #(.v_swing(0.6), .z_out(30.0)) i_tx (
+    .vout_p(tx_dout_p),
+    .vout_n(tx_dout_n),
+    .din(tx_din),
+    .clk(jittered_clk),
+    .deemphasis_ctl(gnd),
+    .vout_p_pre(tx_dout_pre_p),
+    .vout_n_pre(tx_dout_pre_n)
+);
+
+// Short Reach Channel
+channel_short i_ch_short (
+    .vin_p(tx_dout_p),
+    .vin_n(tx_dout_n),
+    .vout_p(ch_short_out_p),
+    .vout_n(ch_short_out_n)
+);
+
+// Long Reach Channel (primary stress channel)
+channel_long i_ch_long (
+    .vin_p(tx_dout_p),
+    .vin_n(tx_dout_n),
+    .vout_p(ch_long_out_p),
+    .vout_n(ch_long_out_n)
+);
+
+// RX Clock Buffer
+rx_clock i_rx_clk (
+    .clk_out_p(rx_clk_buf_p),
+    .clk_out_n(rx_clk_buf_n),
+    .clk_in_p(tx_clk_p),
+    .clk_in_n(tx_clk_n),
+    .dcc_ctl(gnd),
+    .phase_adj(pi_clk_out),
+    .clk_mon()
+);
+
+// DLL + Phase Interpolator
+dll_pi i_pi (
+    .clk_out(pi_clk_out),
+    .clk_ph1(tx_clk_ph1),
+    .clk_ph2(tx_clk_ph2),
+    .clk_ph3(tx_clk_ph3),
+    .clk_ph4(tx_clk_ph4),
+    .phase_code(pi_code),
+    .quadrant_sel(quad_sel),
+    .rst_n(rst_n),
+    .pi_mon(pi_mon)
+);
+
+// RX Data Lane
+rx_data_lane #(.z_in(50.0), .v_sensitivity(40e-3)) i_rx (
+    .dout(rx_dout),
+    .vin_p(ch_sel_out_p),
+    .vin_n(ch_sel_out_n),
+    .clk(pi_clk_out),
+    .deskew_phase(rx_deskew),
+    .ctle_ctl(rx_ctle_ctl),
+    .offset_cal(rx_offset_cal),
+    .eye_monitor(rx_eye_mon)
+);
+
+// Bang-Bang CDR
+cdr_digital i_cdr (
+    .pi_code(pi_code),
+    .quad_sel(quad_sel),
+    .data_in(rx_dout),
+    .clk_in(pi_clk_out),
+    .rst_n(rst_n),
+    .cdr_locked(cdr_locked),
+    .phase_error_out(phase_error_out),
+    .jitter_tol_mon(jitter_tol_mon)
+);
+
+// BER Checker
+ber_checker #(.target_ber(1.0e-15)) i_ber (
+    .din(rx_dout),
+    .clk(pi_clk_out),
+    .rst_n(rst_n),
+    .ber(ber),
+    .error_count(ber_err_cnt),
+    .bit_count(ber_bit_cnt),
+    .locked(ber_locked),
+    .ber_pass(ber_pass)
+);

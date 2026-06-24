@@ -1,0 +1,76 @@
+* ============================================================================
+* SMIC28 CTLE — 3-Stage Inductor-Peaking (Transistor-Level)
+* Architecture: NMOS common-source + inductor load per stage
+* Cascode NOT feasible at 0.9V (needs >0.6V headroom → only 0.3V for gm+load)
+* 
+* Per-stage design (from UCIe_design.md §2):
+* - NMOS: W=8μm, L=0.18μm, gm/id≈10 → gm≈4mS
+* - Inductor: L≈400pH, Q≈12 (on-chip spiral)
+* - Load R: 80Ω (poly resistor)
+* - Degeneration: Cs≈60fF for zero at 6-8 GHz
+* - Peaking per stage: ~3.6 dB @ 8 GHz
+* - Total peaking: 3 × 3.6 ≈ 10.8 dB
+* - Area per inductor: ~50×50μm² → total ~0.01 mm²
+* 
+* SMIC28 devices used:
+* - n09_ckt: NMOS gm transistor (SVT for best fT)
+* - poly resistor: 80Ω load
+* - MOM cap: degeneration capacitor, AC coupling
+* - PDK spiral inductor: ~400pH
+* ============================================================================
+
+* ============================================================================
+* Single CTLE Stage (Inductor-Peaking Common-Source)
+* ============================================================================
+
+.SUBCKT ctle_stage vout_p vout_n vin_p vin_n vdd vss
+
+* Differential NMOS pair (common-source with degeneration)
+
+* Source degeneration (creates zero for high-frequency peaking)
+
+* Inductive load (peaking at high frequencies)
+
+* Resistive load (sets DC gain)
+
+* Tunable degeneration cap (2-bit for PVT compensation)
+* Bit 0: +20 fF
+
+* Bit 1: +40 fF
+
+
+* ============================================================================
+* 3-Stage CTLE with AC Coupling
+* ============================================================================
+
+
+* Stage 1 input: AC-coupled (DC blocking cap)
+* DC bias for Stage 1 input
+* Bias voltage: VDD/2
+
+* Stage 1
+
+* Inter-stage AC coupling
+
+* Stage 2
+
+* Inter-stage AC coupling
+
+* Stage 3 (final output buffer)
+
+
+* ============================================================================
+* CTLE Testbench (AC + Transient)
+* ============================================================================
+
+* Instance
+
+* Supplies
+
+* Input signal (PRBS-31 from VerilogA or piecewise)
+
+* AC Analysis (peaking verification)
+
+* Transient Analysis (eye diagram)
+
+* Save outputs

@@ -1,0 +1,39 @@
+// UCIe Long Reach Channel — 25 mm Standard Package
+// Spec Reference: Ucie_spec.md 三、Channel Module
+// Length: 25 mm
+// Target: Eye height ≥ 40 mV, Eye width ≥ 0.65 UI after CTLE
+//
+// Wraps channel_s_param with long-reach calibrated parameters
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module channel_long (
+    input  vin_p,
+    input  vin_n,
+    output vout_p,
+    output vout_n
+);
+    electrical vin_p, vin_n, vout_p, vout_n;
+
+    // Long Reach parameters (25 mm)
+    parameter real length_mm    = 25.0;
+    parameter real il_dc        = 0.8;       // dB, higher DC loss
+    parameter real alpha        = 0.30;      // dB/(mm·√GHz)
+    parameter real z0           = 50.0;
+    parameter real vf           = 0.50;
+
+    // Instance of base channel model
+    channel_s_param #(
+        .length_mm(length_mm),
+        .il_dc(il_dc),
+        .alpha(alpha),
+        .z0(z0),
+        .vf(vf)
+    ) i_ch (
+        .vin_p(vin_p),
+        .vin_n(vin_n),
+        .vout_p(vout_p),
+        .vout_n(vout_n)
+    );
+endmodule

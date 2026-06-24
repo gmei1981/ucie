@@ -1,0 +1,144 @@
+// ============================================================================
+// SMIC28 UCIe PHY — Corner & Monte Carlo Definitions
+// 11 MOSFET corners + noise corners + passive corners
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+// ============================================================================
+// Corner Parameters: {VDD, TEMP, delay_scale}
+// SS: Slow-Slow, low VDD, cold → worst timing
+// TT: Typical-Typical, nominal → baseline
+// FF: Fast-Fast, high VDD, hot → best timing
+// SNFP: Slow NMOS, Fast PMOS
+// FNSP: Fast NMOS, Slow PMOS
+// ============================================================================
+
+// Temperature-dependent fT scaling (from UCIe_design.md):
+// NMOS fT: 63 GHz @ 27°C, 78.4 @ -40°C, 51.2 @ 85°C, 44.4 @ 125°C
+// PMOS fT: 36 GHz @ 27°C
+// fT ∝ T^(-1.06) for NMOS
+
+// ============================================================================
+// Conventional Corners (no global/local variation)
+// ============================================================================
+
+corner CONV_TT {
+    section tt
+    parameters TEMP=27   VDD_CORE=0.90
+    parameters SMIC28_NMOS_FT=63.0e9  SMIC28_PMOS_FT=36.0e9
+}
+
+corner CONV_SS {
+    section ss
+    parameters TEMP=-40  VDD_CORE=0.81
+    parameters SMIC28_NMOS_FT=78.4e9  SMIC28_PMOS_FT=44.8e9  // fT higher at cold but VDD lower
+}
+
+corner CONV_FF {
+    section ff
+    parameters TEMP=125  VDD_CORE=0.99
+    parameters SMIC28_NMOS_FT=44.4e9  SMIC28_PMOS_FT=25.4e9  // fT collapses at hot
+}
+
+corner CONV_SNFP {
+    section snfp
+    parameters TEMP=27   VDD_CORE=0.90
+}
+
+corner CONV_FNSP {
+    section fnsp
+    parameters TEMP=27   VDD_CORE=0.90
+}
+
+// ============================================================================
+// Global Variation Corners (includes globalmod)
+// ============================================================================
+
+corner GLOBAL_TT {
+    section ttg
+    parameters TEMP=27   VDD_CORE=0.90  globalmod_mos=1  mismod_mos=0
+}
+
+corner GLOBAL_SS {
+    section ssg
+    parameters TEMP=-40  VDD_CORE=0.81  globalmod_mos=1  mismod_mos=0
+}
+
+corner GLOBAL_FF {
+    section ffg
+    parameters TEMP=125  VDD_CORE=0.99  globalmod_mos=1  mismod_mos=0
+}
+
+// ============================================================================
+// Monte Carlo Corners
+// ============================================================================
+
+corner MC_MOS {
+    section mos_mc
+    parameters TEMP=27   VDD_CORE=0.90  globalmod_mos=0  mismod_mos=1  totalmod_mos=0
+}
+
+corner MC_RES {
+    section res_mc
+    parameters TEMP=27   VDD_CORE=0.90  mismod_res=1
+}
+
+corner MC_MOM {
+    section mom_mc
+    parameters TEMP=27   VDD_CORE=0.90  mismod_mom=1
+}
+
+corner MC_FULL {
+    section mos_mc
+    parameters TEMP=27   VDD_CORE=0.90  globalmod_mos=0  mismod_mos=1  totalmod_mos=0
+}
+
+// ============================================================================
+// Noise Corners
+// ============================================================================
+
+corner NOISE_TT   { section noise_tt    }
+corner NOISE_WORST { section noise_worst }
+corner NOISE_BEST  { section noise_best  }
+
+// ============================================================================
+// Corner Sweep Definition (for sweeping all 5 conventional corners)
+// ============================================================================
+
+sweep PVT_SWEEP {
+    corner CONV_TT
+    corner CONV_SS
+    corner CONV_FF
+    corner CONV_SNFP
+    corner CONV_FNSP
+}
+
+sweep PVT_GLOBAL_SWEEP {
+    corner GLOBAL_TT
+    corner GLOBAL_SS
+    corner GLOBAL_FF
+}
+
+// ============================================================================
+// Monte Carlo Analysis Setup
+// ============================================================================
+
+// For local mismatch only (200 samples)
+mc1 MONTE_CARLO_LOCAL {
+    corner MC_MOS
+    montecarlo numruns=200 firstrun=1 \
+        variations=process+mismatch \
+        donominal=yes \
+        saveprocess=no \
+        seed=12345
+}
+
+// For full variation (local + global, 500 samples)
+mc2 MONTE_CARLO_FULL {
+    corner MC_FULL
+    montecarlo numruns=500 firstrun=1 \
+        variations=all \
+        donominal=yes \
+        saveprocess=yes \
+        seed=54321
+}

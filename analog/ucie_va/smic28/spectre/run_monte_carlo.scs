@@ -1,0 +1,152 @@
+// ============================================================================
+// SMIC28 UCIe PHY — Monte Carlo Simulation Script
+// Runs local + global mismatch on critical blocks
+// Key analyses: sampler offset, PI INL, CTLE peaking, VCO PN
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+include "./init.scs"
+include "./corners.scs"
+
+// ============================================================================
+// 1. Sampler Offset Monte Carlo (500 runs)
+// Most critical for BER: offset determines sensitivity
+// ============================================================================
+
+include "../netlist/rx/strongarm_sampler.scs"
+
+mc_sampler {
+    corner MC_MOS
+    montecarlo numruns=500 firstrun=1 \
+        variations=process+mismatch \
+        donominal=yes \
+        saveprocess=no \
+        seed=12345
+
+    // DC sweep to measure input offset
+    dc_sampler dc param=vin_diff start=-50e-3 stop=50e-3 lin=100 \
+        sweep=mcrun=1:500
+
+    // Measure: offset voltage (Vin_diff where V(dout) crosses VDD/2)
+    meas dc sampler_offset \
+        find V(vin_diff) when V(dout)=0.45 cross=1
+
+    // Export histogram data
+    export meas=sampler_offset file="./results/monte_carlo/sampler_offset.txt"
+}
+
+
+// ============================================================================
+// 2. PI INL/DNL Monte Carlo (200 runs)
+// Critical: current source mismatch → INL degradation
+// ============================================================================
+
+// PI testbench: sweep phase code, measure output phase
+mc_pi {
+    corner MC_MOS
+    montecarlo numruns=200 firstrun=1 \
+        variations=process+mismatch \
+        donominal=yes \
+        seed=23456
+
+    // Sweep all 64 PI codes, measure output phase
+    dc_pi dc param=pi_code start=0 stop=63 lin=64 \
+        sweep=mcrun
+
+    // Measure: phase at each code
+    meas dc pi_phase_0  value=V(pi_clk_out) at=0
+    meas dc pi_phase_63 value=V(pi_clk_out) at=63
+
+    export meas=pi_phase_0  file="./results/monte_carlo/pi_inl.txt"
+}
+
+
+// ============================================================================
+// 3. CTLE Peaking Monte Carlo (200 runs)
+// Variation: inductor Q, resistor, capacitor, gm
+// ============================================================================
+
+include "../netlist/rx/ctle_3stage.scs"
+
+mc_ctle {
+    corner MC_MOS
+    montecarlo numruns=200 firstrun=1 \
+        variations=process+mismatch \
+        donominal=yes \
+        seed=34567
+
+    // AC analysis
+    ac_ctle ac dec=10 start=100e6 stop=20e9 sweep=mcrun
+
+    // Measure peaking at 8 GHz
+    meas ac ctle_peaking value=db20(V(eq_out_p)) at=8e9
+    meas ac ctle_dc_gain value=db20(V(eq_out_p)) at=100e6
+
+    export meas=ctle_peaking file="./results/monte_carlo/ctle_peaking.txt"
+}
+
+
+// ============================================================================
+// 4. TX Driver Zout Monte Carlo (200 runs)
+// Variation: poly resistor, MOS Ron, VDD
+// ============================================================================
+
+mc_tx {
+    corner MC_MOS
+    montecarlo numruns=200 firstrun=1 \
+        variations=process+mismatch \
+        seed=45678
+
+    // DC: measure output impedance
+    dc_tx dc param=vforce start=-0.5 stop=0.5 lin=100
+
+    // Zout = dV/dI at Vout=0
+    meas dc tx_zout deriv V(tx_p) at=0
+
+    export meas=tx_zout file="./results/monte_carlo/tx_zout.txt"
+}
+
+
+// ============================================================================
+// 5. VCO Phase Noise Monte Carlo (100 runs)
+// Variation: flicker noise, tank Q, VCO gain
+// ============================================================================
+
+mc_vco {
+    corner MC_MOS
+    montecarlo numruns=100 firstrun=1 \
+        variations=process+mismatch \
+        seed=56789
+
+    // PSS + Pnoise
+    pss_vco pss fund=8e9 harms=15
+    pnoise_vco pnoise start=1e3 stop=100e6 dec=10
+
+    // Measure PN at 1 MHz offset
+    meas pnoise vco_pn_1m value=pn_pm at=1e6
+    meas pnoise vco_pn_10m value=pn_pm at=10e6
+
+    export meas=vco_pn_1m file="./results/monte_carlo/vco_pn.txt"
+}
+
+
+// ============================================================================
+// 6. Full Link Jitter Tolerance Monte Carlo (50 runs, slow)
+// ============================================================================
+
+mc_full_link {
+    corner MC_MOS
+    montecarlo numruns=50 firstrun=1 \
+        variations=process+mismatch \
+        seed=67890
+
+    // Transient with jitter injection
+    tran_e2e tran stop=300n
+
+    // Eye measurements
+    meas tran eye_h_mc eyeHeight V(rx_eye_mon) period=125e-12
+    meas tran eye_w_mc eyeWidth V(rx_eye_mon) period=125e-12
+    meas tran ber_final_mc avg V(ber) from=250n to=300n
+
+    export meas=eye_h_mc file="./results/monte_carlo/e2e_eye_mc.txt"
+}

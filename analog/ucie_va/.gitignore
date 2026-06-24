@@ -1,0 +1,34 @@
+# Cadence Virtuoso / Spectre
+.cadence/
+*.cdslck
+cdsLibEditor.log
+libManager.log
+*.log
+ahdlSimDB/
+*.ahdlSimDB/
+
+# Spectre simulation outputs (regeneratable)
+sim/spectre_results/
+*.raw/
+*.psfxl
+*.psf
+tran*.tran.tran
+
+# Python cache
+__pycache__/
+*.pyc
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Archive files
+*.tar.gz
+*.tar
+*.zip
+
+# Temporary output
+output/
+
+# Cadence library file (local setup only)
+cds.lib

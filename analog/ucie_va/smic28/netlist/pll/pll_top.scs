@@ -1,0 +1,200 @@
+// ============================================================================
+// SMIC28 PLL Top-Level — 100MHz Ref → 8GHz LC-VCO
+// Architecture: PFD + Charge Pump + Loop Filter + LC-VCO + ÷80 Divider
+// Spec: Lock < 1μs, PN@1MHz < -95 dBc/Hz, fref=100MHz, fout=8GHz
+//
+// SMIC28 devices:
+//   - PFD: standard cell D-FF (n09_ckt + p09_ckt)
+//   - CP: n09_ckt + p09_ckt current mirrors (cascode)
+//   - LPF: MOM caps + poly resistors (on-chip, no external)
+//   - VCO: NMOS-only LC-VCO (from lc_vco_8ghz.scs)
+//   - Divider: ÷80 (5-bit counter + ÷4 CML pre-divider)
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+// Include VCO
+include "./lc_vco_8ghz.scs"
+
+
+// ============================================================================
+// PFD (Phase-Frequency Detector) — Standard Cell D-FF based
+// Dead zone: < 20ps (SMIC28 FO4 ≈ 10ps)
+// ============================================================================
+
+subckt pfd (up dn ref fb vdd vss)
+    // Two D flip-flops with AND reset
+    // D_FF: master-slave transmission gate latch
+
+    // FF1: REF clock
+    M_FF1_TG1 (d1 vdd clk_ref vss) n09_ckt w=2u l=0.18u nf=1
+    M_FF1_TG2 (d1 vss clk_ref_n vdd) p09_ckt w=3u l=0.18u nf=1
+    M_FF1_INV1 (clk_ref_n clk_ref vdd vdd) p09_ckt w=2u l=0.18u nf=1
+    M_FF1_INV2 (clk_ref_n clk_ref vss vss) n09_ckt w=1u l=0.18u nf=1
+
+    // Slave latch
+    M_FF1_S_TG1 (up d1 clk_ref_n vss) n09_ckt w=2u l=0.18u nf=1
+    M_FF1_S_TG2 (up d1 clk_ref vdd) p09_ckt w=3u l=0.18u nf=1
+
+    // FF2: FB clock (identical structure)
+    M_FF2_TG1 (d2 vdd clk_fb vss) n09_ckt w=2u l=0.18u nf=1
+    M_FF2_TG2 (d2 vss clk_fb_n vdd) p09_ckt w=3u l=0.18u nf=1
+    M_FF2_INV1 (clk_fb_n clk_fb vdd vdd) p09_ckt w=2u l=0.18u nf=1
+    M_FF2_INV2 (clk_fb_n clk_fb vss vss) n09_ckt w=1u l=0.18u nf=1
+
+    M_FF2_S_TG1 (dn d2 clk_fb_n vss) n09_ckt w=2u l=0.18u nf=1
+    M_FF2_S_TG2 (dn d2 clk_fb vdd) p09_ckt w=3u l=0.18u nf=1
+
+    // AND reset (both UP and DN high → reset both FFs)
+    // NAND + inverter = AND
+    M_NAND1_P1 (rst_nor up  vdd vdd) p09_ckt w=2u l=0.18u nf=1
+    M_NAND1_P2 (rst_nor dn  vdd vdd) p09_ckt w=2u l=0.18u nf=1
+    M_NAND1_N1 (rst_nor up  mid  vss) n09_ckt w=1u l=0.18u nf=1
+    M_NAND1_N2 (mid    dn  vss vss) n09_ckt w=1u l=0.18u nf=1
+
+    // Reset delay (eliminate dead zone: ~50ps delay)
+    R_RST (rst_nor rst_del) resistor r=5k
+    C_RST (rst_del vss) capacitor c=10f
+    // Buffer to drive reset
+    M_RST_BUF_P (rst rst_del vdd vdd) p09_ckt w=4u l=0.18u nf=2
+    M_RST_BUF_N (rst rst_del vss vss) n09_ckt w=2u l=0.18u nf=1
+ends pfd
+
+
+// ============================================================================
+// Charge Pump (Cascode current mirrors for high output impedance)
+// Icp = 100μA (typical for 8 GHz PLL)
+// ============================================================================
+
+subckt charge_pump (vctrl up dn vdd vss)
+    parameters i_cp=100u  // Charge pump current
+
+    // Bias generation (constant-gm reference)
+    M_BIAS_N1 (vbias_n vbias_n vss vss) n09_ckt w=4u l=1u nf=2
+    R_BIAS_N (vbias_n vdd) resistor r=8k
+
+    M_BIAS_P1 (vbias_p vbias_p vdd vdd) p09_ckt w=8u l=1u nf=4
+    R_BIAS_P (vbias_p vss) resistor r=8k
+
+    // UP current source (PMOS cascode)
+    M_UP_CAS (vctrl up_n up_mir vdd) p09_ckt w=20u l=0.5u nf=10
+    M_UP_MIR (up_mir vbias_p vdd vdd) p09_ckt w=20u l=1u nf=10
+    M_UP_SW (up_mir up vdd vdd) p09_ckt w=10u l=0.18u nf=5  // Switch
+
+    // DN current sink (NMOS cascode)
+    M_DN_CAS (vctrl dn_n dn_mir vss) n09_ckt w=10u l=0.5u nf=5
+    M_DN_MIR (dn_mir vbias_n vss vss) n09_ckt w=10u l=1u nf=5
+    M_DN_SW (dn_mir dn_n vss vss) n09_ckt w=5u l=0.18u nf=3  // Switch
+
+    // UP/DN switch polarity
+    M_UP_INV_P (up_n up vdd vdd) p09_ckt w=4u l=0.18u nf=2
+    M_UP_INV_N (up_n up vss vss) n09_ckt w=2u l=0.18u nf=1
+ends charge_pump
+
+
+// ============================================================================
+// Loop Filter (2nd-order, on-chip)
+// C1 = 50pF (large MOM), C2 = 5pF, R1 = 2kΩ
+// BW ≈ 5 MHz, PM ≈ 55° (for 8 GHz, fref=100 MHz, Icp=100μA)
+// ============================================================================
+
+subckt loop_filter (vctrl vdd vss)
+    // Main integration cap (large area: ~50pF MOM ≈ 25000 μm²)
+    C1 (vctrl vss) mom_2t_ckt lr=80u wr=80u m=4  // ~50pF
+
+    // Ripple filter
+    R1 (vctrl vfilt) resistor r=2k
+    C2 (vfilt vss) mom_2t_ckt lr=20u wr=20u m=2  // ~5pF
+ends loop_filter
+
+
+// ============================================================================
+// ÷80 Divider: ÷4 CML Pre-divider + ÷20 CMOS Counter
+// ============================================================================
+
+subckt divider_80 (div_out vco_in vdd vss)
+    // ÷4 CML pre-divider (8 GHz → 2 GHz)
+    // Uses same structure as cml_div2, cascaded
+    I_DIV2_A (div2_p div2_n nc nc nc nc vco_in vco_in_n vdd vss) cml_div2
+    I_DIV2_B (div4_p div4_n nc nc nc nc div2_p div2_n vdd vss) cml_div2
+
+    // VCO to CML level shifter (needed because VCO output is sine, not square)
+    // AC couple + self-bias inverter
+    C_AC1 (vco_in ac1) capacitor c=100f
+    R_BIAS1 (ac1 vdd) resistor r=5k
+    R_BIAS2 (ac1 vss) resistor r=5k
+    M_INV1_P (vco_in_n ac1 vdd vdd) p09_ckt w=4u l=0.18u nf=2
+    M_INV1_N (vco_in_n ac1 vss vss) n09_ckt w=2u l=0.18u nf=1
+
+    // ÷20 CMOS synchronous counter (2 GHz → 100 MHz)
+    // 5-bit counter: ÷32, with reset at count=20
+    // For compactness: use behavioral VerilogA
+    // Replace with synthesized digital in production
+    E_DIV20 (div_out 0 vss 0) vcvs gain=0.9  // Placeholder
+ends divider_80
+
+
+// ============================================================================
+// PLL Top-Level
+// ============================================================================
+
+subckt pll_top_8ghz (clk_out_p clk_out_n clk_ph0 clk_ph90 clk_ph180 clk_ph270 \
+                      ref_clk vdd vss)
+    // PFD
+    I_PFD (up dn ref_clk fb_clk vdd vss) pfd
+
+    // Charge Pump
+    I_CP (vctrl up dn vdd vss) charge_pump i_cp=100u
+
+    // Loop Filter
+    I_LF (vctrl vdd vss) loop_filter
+
+    // LC-VCO (8 GHz)
+    I_VCO (vco_p vco_n ph0 ph90 ph180 ph270 vctrl vdd vss) lc_vco_8ghz_top
+
+    // ÷80 Divider (feedback)
+    I_DIV (fb_clk vco_p vdd vss) divider_80
+
+    // VCO output buffer (CML to CMOS)
+    // AC couple + self-bias
+    C_AC_P (vco_p clk_out_p) capacitor c=100f
+    C_AC_N (vco_n clk_out_n) capacitor c=100f
+    R_BIAS_OP (clk_out_p vdd) resistor r=5k
+    R_BIAS_OP2 (clk_out_p vss) resistor r=5k
+    R_BIAS_ON (clk_out_n vdd) resistor r=5k
+    R_BIAS_ON2 (clk_out_n vss) resistor r=5k
+ends pll_top_8ghz
+
+
+// ============================================================================
+// PLL Testbench
+// ============================================================================
+
+// Instance
+I_PLL (clk_p clk_n ph0 ph90 ph180 ph270 ref_clk vdd vss) pll_top_8ghz
+
+// Supplies
+V_VDD (vdd 0) vsource dc=0.9
+V_VSS (vss 0) vsource dc=0.0
+
+// Reference: 100 MHz
+V_REF (ref_clk 0) vsource type=pulse \
+    v1=0 v2=0.9 period=10n rise=100p fall=100p width=4.9n
+
+// PSS + Pnoise for phase noise
+pss_pll pss fund=100e6 harms=20
+pnoise_pll pnoise start=1e3 stop=100e6 dec=10 \
+    +output=V(clk_p)
+
+// Transient for lock time
+tran_pll tran stop=2u errpreset=moderate
+
+// Measurements
+meas tran pll_lock_time \
+    when V(vctrl) cross 0.5 rise=last \
+    from=0 to=2u
+
+meas tran vco_freq \
+    freq V(clk_p) \
+    from=1.5u to=2u
+
+save V(vctrl) V(clk_p) V(clk_n) V(ph0) V(ph90) V(up) V(dn)

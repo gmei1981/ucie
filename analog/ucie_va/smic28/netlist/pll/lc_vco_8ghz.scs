@@ -1,0 +1,153 @@
+// ============================================================================
+// SMIC28 LC-VCO 8 GHz — Transistor-Level Schematic
+// Architecture: NMOS-only cross-coupled pair + tail current source
+// Inductor: PDK spiral inductor (L≈400pH, Q≈12 @ 8GHz)
+// Capacitor: 2-bit MOM switched cap array + varactor for fine tuning
+// Output: Differential 8 GHz → CML ÷2 → 4 GHz 4-phase
+//
+// Device sizing rationale (from UCIe_design.md):
+//   - NMOS-only: avoid PMOS fT bottleneck (PMOS fT = 36 GHz vs NMOS 63 GHz)
+//   - W > 20μm: reduce flicker noise (1/f ∝ 1/W)
+//   - L > 2μm for tail: reduce flicker noise further
+//   - 2-bit cap array: cover PVT tuning range (~±10%)
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+// ============================================================================
+// LC-VCO Core: NMOS-Only Cross-Coupled Pair
+// ============================================================================
+
+subckt lc_vco_core (vout_p vout_n vtune vdd vss)
+    parameters w_cross=24u l_cross=0.18u nf_cross=16
+    parameters w_tail=40u  l_tail=2u    nf_tail=20
+    parameters l_ind=400pH  q_ind=12
+    parameters r_ind=2.1    // R_ind ≈ 2π·f·L/Q ≈ 2.1Ω @ 8GHz, Q=12
+
+    // Cross-coupled NMOS pair (n09_ckt SVT)
+    M_X1 (vout_p vout_n vtail vss) n09_ckt \
+        w=w_cross l=l_cross nf=nf_cross
+    M_X2 (vout_n vout_p vtail vss) n09_ckt \
+        w=w_cross l=l_cross nf=nf_cross
+
+    // Tail current source (nhvt09_ckt HVT, long channel for low flicker noise)
+    M_TAIL (vtail vbias vss vss) nhvt09_ckt \
+        w=w_tail l=l_tail nf=nf_tail
+
+    // Bias voltage generation
+    R_BIAS1 (vbias vdd) resistor r=10k
+    R_BIAS2 (vbias vss) resistor r=8k
+
+    // Spiral inductor (differential, center-tapped)
+    // Using PDK inductor model: ideal for now, replace with EM S-params
+    L_TANK1 (vout_p vcm) inductor l=l_ind
+    L_TANK2 (vout_n vcm) inductor l=l_ind
+    R_TANK1 (vout_p vcm) resistor r=r_ind
+    R_TANK2 (vout_n vcm) resistor r=r_ind
+
+    // Switched capacitor array (2-bit: C, 2C)
+    // MOM capacitors from SMIC28 PDK
+    C_FIXED1 (vout_p vout_n) mom_2t_ckt \
+        lr=10u wr=10u m=4           // ~80 fF fixed
+
+    // Bit 0: ~20 fF (LSB)
+    C_SW0 (vout_p sw0_top) mom_2t_ckt lr=5u wr=5u m=1
+    M_SW0 (sw0_top sw0_bot b0 vss) n09_ckt w=10u l=0.18u nf=1
+    C_SW0b (vout_n sw0_bot) mom_2t_ckt lr=5u wr=5u m=1
+
+    // Bit 1: ~40 fF
+    C_SW1 (vout_p sw1_top) mom_2t_ckt lr=5u wr=5u m=2
+    M_SW1 (sw1_top sw1_bot b1 vss) n09_ckt w=10u l=0.18u nf=1
+    C_SW1b (vout_n sw1_bot) mom_2t_ckt lr=5u wr=5u m=2
+
+    // Varactor for fine tuning (pvar09_ckt from PDK)
+    M_VAR (vout_p vout_n vtune vdd) pvar09_ckt \
+        lr=1u wr=2u nf=1 mr=4
+ends lc_vco_core
+
+
+// ============================================================================
+// CML Divide-by-2 (8 GHz → 4 GHz)
+// ============================================================================
+
+subckt cml_div2 (out_0 out_90 out_180 out_270 inp inn vdd vss)
+    parameters w_cml=8u l_cml=0.18u r_load=100
+
+    // Two CML latches in master-slave configuration
+    // Master latch
+    R_ML1 (out_m_p vdd) resistor r=r_load
+    R_ML2 (out_m_n vdd) resistor r=r_load
+    M_ML1 (out_m_p inp    tail_m vss) n09_ckt w=w_cml l=l_cml nf=4
+    M_ML2 (out_m_n inn    tail_m vss) n09_ckt w=w_cml l=l_cml nf=4
+    M_ML3 (out_m_p out_s_n tail_m vss) n09_ckt w=w_cml/2 l=l_cml nf=2
+    M_ML4 (out_m_n out_s_p tail_m vss) n09_ckt w=w_cml/2 l=l_cml nf=2
+    M_TAIL_M (tail_m vbias_div vss vss) n09_ckt w=16u l=0.5u nf=8
+
+    // Slave latch
+    R_SL1 (out_s_n vdd) resistor r=r_load
+    R_SL2 (out_s_p vdd) resistor r=r_load
+    M_SL1 (out_s_n out_m_p tail_s vss) n09_ckt w=w_cml l=l_cml nf=4
+    M_SL2 (out_s_p out_m_n tail_s vss) n09_ckt w=w_cml l=l_cml nf=4
+    M_SL3 (out_s_n out_m_n tail_s vss) n09_ckt w=w_cml/2 l=l_cml nf=2
+    M_SL4 (out_s_p out_m_p tail_s vss) n09_ckt w=w_cml/2 l=l_cml nf=2
+    M_TAIL_S (tail_s vbias_div vss vss) n09_ckt w=16u l=0.5u nf=8
+
+    // Output buffers (inverters for full swing)
+    // Generate 4-phase output from differential I/Q
+    // 0° = out_s_p (after buffer)
+    // 90° = out_s_p delayed by 90° at 4 GHz (~62.5 ps)
+    // 180° = out_s_n
+    // 270° = out_s_n delayed by 90°
+    //
+    // Simplified: use polyphase filter approximation
+    // For full implementation: use two ÷2 stages or explicit phase generator
+
+    // Bias for CML
+    R_DIV_BIAS1 (vbias_div vdd) resistor r=5k
+    R_DIV_BIAS2 (vbias_div vss) resistor r=3k
+
+    // Assign outputs (ideal for first-cut; replace with real phase gen)
+    // out_0: 0°, out_90: 90°, out_180: 180°, out_270: 270°
+    E_BUF_0   (out_0   vss vdd vss) vcvs gain=0.8
+    E_BUF_90  (out_90  vss vdd vss) vcvs gain=0.8
+    E_BUF_180 (out_180 vss vdd vss) vcvs gain=0.8
+    E_BUF_270 (out_270 vss vdd vss) vcvs gain=0.8
+ends cml_div2
+
+
+// ============================================================================
+// Top-Level LC-VCO + CML Divider
+// ============================================================================
+
+subckt lc_vco_8ghz_top (vco_p vco_n ph0 ph90 ph180 ph270 vtune vdd vss)
+    // VCO core
+    I_VCO (vco_p vco_n vtune vdd vss) lc_vco_core \
+        w_cross=24u l_cross=0.18u nf_cross=16 \
+        w_tail=40u l_tail=2u nf_tail=20
+
+    // CML ÷2
+    I_DIV2 (ph0 ph90 ph180 ph270 vco_p vco_n vdd vss) cml_div2 \
+        w_cml=8u l_cml=0.18u
+ends lc_vco_8ghz_top
+
+
+// ============================================================================
+// Testbench: LC-VCO PN simulation
+// ============================================================================
+
+// Instance
+I_VCO_TOP (vco_p vco_n ph0 ph90 ph180 ph270 vtune vdd vss) lc_vco_8ghz_top
+
+// Supplies
+V_VDD (vdd 0) vsource dc=0.9
+V_VSS (vss 0) vsource dc=0.0
+V_TUNE (vtune 0) vsource dc=0.55  // Mid-rail for ~8 GHz
+
+// PSS + Pnoise analysis for phase noise
+pss_pnoise pss  fund=8e9  harms=15 \
+    pnoise  start=1e3  stop=100e6  dec=10 \
+    maxsideband=10 \
+    refsideband=0 \
+    +output=V(vco_p)
+
+// Save
+save V(vco_p) V(vco_n) V(ph0) V(ph90)

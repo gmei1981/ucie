@@ -1,0 +1,92 @@
+// TX Sideband Interface — UCIe 800 MT/s with SMIC28 Effects
+// Spec Reference: Ucie_spec.md 六、Sideband Module
+//
+// Key Specs:
+//   - Speed: 800 MT/s (400 MHz DDR)
+//   - VCCAON: 0.65V
+//   - TX Swing: 0.8 * VCCAON = 0.52V
+//   - VIH/VIL: 0.7/0.3 * VCCAON = 0.455V / 0.195V
+//   - Setup/Hold: 200 ps
+//
+// === SMIC28 Effects Modeled ===
+// 1. VCCAON level shifter delay: ~50ps from 0.9V→0.65V conversion
+// 2. ESD capacitance loading on output pad
+// 3. VCCAON supply noise: ~10mV RMS (from shared VCCAON domain)
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module tx_sideband (
+    output sb_out,         // Sideband output
+    input  sb_data,        // Sideband data (800 Mb/s)
+    input  sb_clk,         // Sideband clock (400 MHz DDR)
+    input  rst_n,           // Active-low reset (VCCAON domain)
+    output sb_mon           // Sideband signal quality monitor
+);
+    electrical sb_out, sb_data, sb_clk, rst_n, sb_mon;
+
+    // === Sideband Spec Parameters ===
+    parameter real vccaon       = 0.65;      // Sideband supply voltage
+    parameter real v_swing      = 0.52;      // 0.8 * VCCAON
+    parameter real vih          = 0.455;     // 0.7 * VCCAON
+    parameter real vil          = 0.195;     // 0.3 * VCCAON
+    parameter real v_cm         = 0.325;     // VCCAON / 2
+    parameter real t_rise       = 200.0e-12; // Nominal rise time
+    parameter real t_fall       = 200.0e-12;
+    parameter real t_setup      = 200.0e-12; // Setup time
+    parameter real t_hold       = 200.0e-12; // Hold time
+    parameter real clk_freq     = 400.0e6;   // 400 MHz DDR
+
+    // --- SMIC28 Effects ---
+    parameter real t_levelshift = 50.0e-12;  // Level shifter delay
+    parameter real c_pad_sb     = 150.0e-15; // SB pad capacitance (higher than data)
+    parameter real vccaon_noise = 10.0e-3;   // 10mV RMS VCCAON noise
+    parameter real r_out_sb     = 200.0;     // SB driver output impedance (Ω)
+
+    // === Internal State ===
+    integer data_val;
+    real out_voltage;
+    real t_rise_eff, t_fall_eff;
+    real vccaon_actual;
+    integer seed_noise;
+
+    analog begin
+        @(initial_step) begin
+            data_val = 0;
+            out_voltage = v_cm;
+            t_rise_eff = t_rise + c_pad_sb * r_out_sb * 2.2;  // RC delay
+            t_fall_eff = t_fall + c_pad_sb * r_out_sb * 2.2;
+            seed_noise = 45678;
+            vccaon_actual = vccaon;
+        end
+
+        // VCCAON supply noise
+        vccaon_actual = vccaon + vccaon_noise *
+            $rdist_normal(seed_noise, 0.0, 1.0);
+
+        // DDR sampling with level-shifter delay
+        @(cross(V(sb_clk) - vccaon/2.0, +1, t_levelshift)) begin
+            if (V(rst_n) < vccaon/2.0) begin
+                data_val = 0;
+            end else begin
+                data_val = (V(sb_data) > vccaon/2.0) ? 1 : 0;
+            end
+        end
+
+        @(cross(V(sb_clk) - vccaon/2.0, -1, t_levelshift)) begin
+            if (V(rst_n) < vccaon/2.0) begin
+                data_val = 0;
+            end else begin
+                data_val = (V(sb_data) > vccaon/2.0) ? 1 : 0;
+            end
+        end
+
+        // Output driver with VCCAON-referenced swing and noise
+        out_voltage = vccaon_actual/2.0 +
+            (data_val ? v_swing/2.0 : -v_swing/2.0);
+
+        V(sb_out) <+ transition(out_voltage, 0.0, t_rise_eff, t_fall_eff);
+        V(sb_mon) <+ transition(data_val ? vccaon_actual : 0.0, 0.0,
+            t_rise_eff, t_fall_eff);
+    end
+endmodule

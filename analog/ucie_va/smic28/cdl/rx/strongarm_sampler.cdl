@@ -1,0 +1,83 @@
+* ============================================================================
+* SMIC28 StrongArm Sampler — Transistor-Level
+* Architecture: 2-stage StrongArm + SR Latch + Auto-Zero
+* Devices: n09_ckt input pair (high fT), p09_ckt cross-coupled load
+* Spec: sensitivity ≤ 40mV, τ_regen ≈ 4ps, offset < 5mV after AZ
+* 
+* SMIC28 sizing (from UCIe_design.md §3):
+* - Input pair: n09_ckt, W=6μm, L=0.18μm, fingers=4
+* - Cross-coupled: n09_ckt + p09_ckt (2-stage for gain)
+* - Auto-zero cap: MOM 50fF
+* - Reset switches: n09_ckt minimum size
+* - Offset: σ ≈ Avt/√(W·L) ≈ 3mV·μm / √(6·0.18) ≈ 2.8mV
+* ============================================================================
+
+* ============================================================================
+* StrongArm Latch (Single Stage)
+* ============================================================================
+
+.SUBCKT strongarm_latch out_p out_n clk inp inn vdd vss
+
+* Input differential pair (n09_ckt SVT for best fT)
+
+* Clock tail switch
+
+* NMOS cross-coupled pair (positive feedback)
+
+* PMOS cross-coupled pair (pull-up, positive feedback)
+
+* Reset switches (pre-charge to VDD/2 when clk=0)
+
+
+* ============================================================================
+* Auto-Zero Offset Correction
+* ============================================================================
+
+
+* NMOS switches for AZ
+
+* Storage capacitors (MOM, hold offset correction voltage)
+
+* Correction injection (PMOS source follower)
+
+* AZ clock buffer (inverted: AZ active when az_clk=high)
+
+
+* ============================================================================
+* 2-Stage StrongArm + SR Latch Sampler
+* ============================================================================
+
+* Stage 1: Coarse quantization (high gain, moderate offset)
+
+* Auto-zero correction loop
+
+* Stage 2: Fine quantization (lower gain, high speed)
+
+* SR Latch (hold decision until next sample)
+* Cross-coupled NAND gates
+
+
+* Output buffer (tapered inverter chain)
+
+
+* ============================================================================
+* Sampler Testbench
+* ============================================================================
+
+* Instance
+
+* Supplies
+
+* Clock: 16 GHz (62.5ps period)
+
+* Auto-zero clock: ~1 MHz (1μs period, CDR controlled)
+
+* Input: differential DC sweep for offset measurement
+
+* Transient analysis
+
+* Monte Carlo for offset
+* mc_sampler montecarlo numruns=500 variations=process+mismatch
+
+* Measurements
+

@@ -1,0 +1,99 @@
+// ============================================================================
+// SMIC28 UCIe PHY — Corner Sweep Script
+// Runs all 5 conventional corners (TT/SS/FF/SNFP/FNSP)
+// plus 3 noise corners for VCO phase noise
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+include "./init.scs"
+include "./corners.scs"
+include "../netlist/top/ucie_e2e_ams.scs"
+
+// ============================================================================
+// Corner Sweep Definitions
+// ============================================================================
+
+// Conventional PVT corners
+corner_run CONV_TT {
+    corner CONV_TT
+    tran_e2e tran stop=200n
+    meas tran eye_h_tt eyeHeight V(rx_eye_mon) period=125e-12
+    meas tran eye_w_tt eyeWidth V(rx_eye_mon) period=125e-12
+    meas tran cdr_lock_tt when V(cdr_locked) cross 0.45 rise=1
+    export meas=eye_h_tt file="./results/corners/tt_eye.txt"
+}
+
+corner_run CONV_SS {
+    corner CONV_SS
+    tran_e2e tran stop=200n
+    meas tran eye_h_ss eyeHeight V(rx_eye_mon) period=125e-12
+    meas tran eye_w_ss eyeWidth V(rx_eye_mon) period=125e-12
+    meas tran cdr_lock_ss when V(cdr_locked) cross 0.45 rise=1
+    export meas=eye_h_ss file="./results/corners/ss_eye.txt"
+}
+
+corner_run CONV_FF {
+    corner CONV_FF
+    tran_e2e tran stop=200n
+    meas tran eye_h_ff eyeHeight V(rx_eye_mon) period=125e-12
+    meas tran eye_w_ff eyeWidth V(rx_eye_mon) period=125e-12
+    meas tran cdr_lock_ff when V(cdr_locked) cross 0.45 rise=1
+    export meas=eye_h_ff file="./results/corners/ff_eye.txt"
+}
+
+corner_run CONV_SNFP {
+    corner CONV_SNFP
+    tran_e2e tran stop=200n
+    export meas=eye_h_snfp file="./results/corners/snfp_eye.txt"
+}
+
+corner_run CONV_FNSP {
+    corner CONV_FNSP
+    tran_e2e tran stop=200n
+    export meas=eye_h_fnsp file="./results/corners/fnsp_eye.txt"
+}
+
+
+// ============================================================================
+// VCO Phase Noise vs Corner + Noise
+// ============================================================================
+
+corner_run VCO_PN_TT {
+    corner CONV_TT
+    corner NOISE_TT
+    pss_vco pss fund=8e9 harms=15
+    pnoise_vco pnoise start=1e3 stop=100e6 dec=10 \
+        +output=V(vco_p) maxsideband=10
+    meas pnoise pn_1mhz value=pn_pm at=1e6
+    export meas=pn_1mhz file="./results/corners/vco_pn_tt.txt"
+}
+
+corner_run VCO_PN_SS_WORST {
+    corner CONV_SS
+    corner NOISE_WORST
+    pss_vco pss fund=8e9 harms=15
+    pnoise_vco pnoise start=1e3 stop=100e6 dec=10
+    meas pnoise pn_1mhz value=pn_pm at=1e6
+    export meas=pn_1mhz file="./results/corners/vco_pn_ss_worst.txt"
+}
+
+corner_run VCO_PN_FF_BEST {
+    corner CONV_FF
+    corner NOISE_BEST
+    pss_vco pss fund=8e9 harms=15
+    pnoise_vco pnoise start=1e3 stop=100e6 dec=10
+    meas pnoise pn_1mhz value=pn_pm at=1e6
+    export meas=pn_1mhz file="./results/corners/vco_pn_ff_best.txt"
+}
+
+
+// ============================================================================
+// CTLE AC Response vs Corner
+// ============================================================================
+
+corner_run CTLE_AC_TT {
+    corner CONV_TT
+    ac_ctle ac dec=10 start=100e6 stop=20e9
+    meas ac peaking_8ghz value=db20(V(eq_out_p)-db20(V(ch_out_p))) at=8e9
+    export meas=peaking_8ghz file="./results/corners/ctle_ac_tt.txt"
+}

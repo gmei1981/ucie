@@ -1,0 +1,67 @@
+// TX Clock — SMIC28HKCPlus Enhanced
+// Forwarded clock generation with SMIC28 VCO phase noise parameters
+// Matches lc_vco_8ghz_smic28.va behavioral model
+// Key SMIC28 parameters: f_center=8GHz, PN@1MHz=-95dBc/Hz, KVCO=2GHz/V
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module tx_clock_smic28 (
+    output clk_out_p, clk_out_n,    // Forwarded clock (8 GHz diff)
+    output clk_ph1, clk_ph2,        // 4-phase @ 4 GHz for PI
+    output clk_ph3, clk_ph4,
+    input  ref_clk,                 // 100 MHz reference
+    input  rst_n                    // Reset
+);
+    electrical clk_out_p, clk_out_n, clk_ph1, clk_ph2, clk_ph3, clk_ph4;
+    electrical ref_clk, rst_n;
+
+    // SMIC28 Process Parameters
+    parameter real vdd        = 0.9;
+    parameter real v_cm       = 0.45;
+    parameter real f_vco      = 8.0e9;      // Half-rate VCO
+    parameter real v_tank     = 0.45;       // Tank amplitude
+    parameter real kvco       = 2.0e9;      // Tuning gain
+    parameter real flicker_fc = 5.0e6;      // HKMG flicker corner
+    parameter real pn_1mhz   = -95.0;      // dBc/Hz @ 1MHz
+    parameter real corner_dly = 1.0;        // SS=1.3, TT=1.0, FF=0.7
+    parameter real temp_c     = 27.0;
+
+    // Clock specs
+    parameter real t_rise     = 12.5e-12;   // 0.2 UI @ 8 GHz
+    parameter real dcc_max    = 0.02;       // ±0.02 UI
+
+    // Internal state
+    real phase_noise;
+    real freq_actual;
+    integer seed;
+
+    analog begin
+        @(initial_step) begin
+            phase_noise = 0.0;
+            freq_actual = f_vco;
+            seed = 77777 + $random;
+        end
+
+        // Temperature-dependent frequency shift
+        freq_actual = f_vco * pow((temp_c + 273.15) / 300.15, -0.2);
+        freq_actual = freq_actual / sqrt(corner_dly);
+
+        // Phase noise injection per edge
+        @(cross(V(ref_clk) - v_cm, +1)) begin
+            // SMIC28 flicker + thermal phase noise
+            phase_noise = 0.3e-3 * $rdist_normal(seed, 0.0, 1.0) +
+                          2.0e-3 * $rdist_normal(seed + 1, 0.0, 1.0);
+        end
+
+        // 8 GHz differential forwarded clock
+        V(clk_out_p) <+ v_cm + v_tank * sin(2.0 * `M_PI * freq_actual * $abstime + phase_noise);
+        V(clk_out_n) <+ v_cm - v_tank * sin(2.0 * `M_PI * freq_actual * $abstime + phase_noise);
+
+        // 4 GHz 4-phase outputs (CML ÷2)
+        V(clk_ph1) <+ v_cm + 0.4 * sin(`M_PI * freq_actual * $abstime + 0.0);
+        V(clk_ph2) <+ v_cm + 0.4 * sin(`M_PI * freq_actual * $abstime + `M_PI/2.0);
+        V(clk_ph3) <+ v_cm + 0.4 * sin(`M_PI * freq_actual * $abstime + `M_PI);
+        V(clk_ph4) <+ v_cm + 0.4 * sin(`M_PI * freq_actual * $abstime + 3.0*`M_PI/2.0);
+    end
+endmodule

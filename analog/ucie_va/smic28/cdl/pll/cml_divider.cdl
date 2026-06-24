@@ -1,0 +1,82 @@
+* ============================================================================
+* SMIC28 CML Divider — ÷2, ÷4, ÷8
+* Architecture: Current-Mode Logic (CML) master-slave latches
+* fT margin: NMOS fT=63GHz → ÷2 at 8GHz input = 7.9× margin ✓
+* NMOS fT=44GHz @ 125°C → 5.5× margin ✓
+* 
+* SMIC28 sizing:
+* - CML pair: n09_ckt, W=6μm, L=0.18μm, nf=3
+* - Load R: poly resistor 100Ω
+* - Tail current: ~2mA per latch (n09_ckt, W=12μm, L=0.5μm)
+* - Self-oscillation frequency: ~20 GHz (3× margin over 4 GHz output)
+* ============================================================================
+
+* ============================================================================
+* CML Latch (used in master-slave ÷2)
+* ============================================================================
+
+.SUBCKT cml_latch out_p out_n in_p in_n clk_p clk_n vdd vss
+
+* Input gm pair (senses input)
+
+* Latch pair (positive feedback, clocked)
+
+* Cross-coupled latch feedback
+
+* Tail current sources
+
+* Load resistors
+
+* Bias
+
+
+* ============================================================================
+* CML ÷2 (Master-Slave Flip-Flop)
+* ============================================================================
+
+* Master latch: samples on CLK high
+
+* Slave latch: samples on CLK low (= opposite phase)
+
+
+* ============================================================================
+* Cascaded ÷N Divider Chain
+* ============================================================================
+
+* ÷2 stage: 8 GHz → 4 GHz
+
+* ÷4 stage: 4 GHz → 2 GHz (lower speed → smaller devices, less power)
+* Can use smaller W: w_pair=4u, i_tail=1mA
+
+* ÷8 stage: 2 GHz → 1 GHz
+
+
+* ============================================================================
+* CML-to-CMOS Level Shifter
+* Converts CML differential output (small swing, ~0.4V) to CMOS (0-0.9V)
+* ============================================================================
+
+* Differential amplifier with active load
+
+* PMOS active loads
+
+* Inverter chain for full CMOS swing
+
+* Bias
+
+
+* ============================================================================
+* CML Divider Testbench
+* ============================================================================
+
+* 8 GHz input (simulating VCO output)
+
+
+* Divider chain
+
+* Level shifters
+
+* Transient
+
+* Measure frequencies
+

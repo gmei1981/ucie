@@ -1,0 +1,262 @@
+// UCIe Jitter Injector — Controllable Jitter/Phase-Noise/SSC Source
+// Spec Reference: Ucie_spec.md 二、Table 5-3 (TJ ≤ 96 mUI, DJ ≤ 48 mUI)
+//
+// === Key Functions Modeled ===
+// 1. Deterministic Jitter (DJ): sinusoidal phase modulation
+//    - Frequency: 10 MHz — 1 GHz programmable
+//    - Amplitude: 0 — 48 mUI (spec limit)
+// 2. Random Jitter (RJ): Gaussian white phase noise
+//    - RMS: 0 — 8 mUI (typical)
+// 3. Bounded Uncorrelated Jitter (BUJ): DJ + RJ combined
+//    - Amplitude distribution: truncated Gaussian
+// 4. Phase Noise Injection (frequency domain):
+//    - L(f) profile: 1/f² @ low offset, 1/f³ @ flicker corner, floor
+//    - For VCO stress testing
+// 5. SSC (Spread-Spectrum Clock):
+//    - ±5000 ppm @ 33 kHz triangular modulation
+//    - PCIe/USB compatibility testing
+// 6. Sinusoidal Jitter (SJ): for jitter tolerance testing
+//    - Per UCIe compliance pattern
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module jitter_injector (
+    output clk_out,        // Jittered clock output
+    input  clk_in,         // Clean clock input
+    input  jitter_ctl,     // Jitter amplitude control (maps to mUI)
+    input  jitter_type,    // Jitter type select (see below)
+    input  dj_freq,        // DJ/SJ modulation frequency control
+    output jitter_mon,     // Real-time jitter magnitude monitor
+    output ssc_mon          // SSC deviation monitor
+);
+    electrical clk_out, clk_in, jitter_ctl, jitter_type, dj_freq;
+    electrical jitter_mon, ssc_mon;
+
+    // ============================================================
+    // Jitter Parameters
+    // ============================================================
+    parameter real ui_period     = 62.5e-12;  // 1 UI @ 16 Gbps
+    parameter real tj_max_ui     = 0.096;      // 96 mUI max total jitter
+    parameter real dj_max_ui     = 0.048;      // 48 mUI max deterministic jitter
+    parameter real rj_sigma_ui   = 0.008;      // 8 mUI RMS random jitter
+    parameter real v_high        = 0.9;
+    parameter real v_low         = 0.0;
+    parameter real v_th          = 0.45;
+
+    // --- Jitter Type Encoding ---
+    // jitter_type voltage levels:
+    //   0.0 - 0.15V  (type 0): DJ (sinusoidal)
+    //   0.15 - 0.35V (type 1): RJ (Gaussian)
+    //   0.35 - 0.55V (type 2): BUJ (DJ+RJ, truncated)
+    //   0.55 - 0.75V (type 3): Phase Noise (1/f² profile)
+    //   0.75 - 0.90V (type 4): SSC (spread-spectrum)
+
+    // --- Phase Noise Parameters ---
+    parameter real pn_L_1MHz  = -95.0;     // dBc/Hz @ 1MHz offset
+    parameter real pn_floor   = -120.0;    // dBc/Hz noise floor
+    parameter real pn_fc      = 3.0e6;     // Flicker corner (Hz)
+
+    // --- SSC Parameters ---
+    parameter real ssc_dev_ppm = 5000.0;   // ±5000 ppm deviation
+    parameter real ssc_fmod    = 33.0e3;   // 33 kHz modulation (triangular)
+    parameter real ssc_freq_nom = 8.0e9;   // Nominal clock frequency
+
+    // ============================================================
+    // Internal State
+    // ============================================================
+    real dj_amp;               // DJ amplitude in seconds
+    real rj_amp;               // RJ sigma in seconds
+    real jitter_total;         // Total instantaneous jitter (seconds)
+    integer jtype;             // Decoded jitter type
+    integer seed1, seed2;
+    real dj_freq_hz;           // DJ/SJ frequency
+    real last_edge_time;
+    real next_edge_time;
+    integer clk_state;
+    real pn_phase;             // Accumulated phase noise (radians)
+    real pn_flicker_state;     // Flicker noise integrator
+    real ssc_dev;              // Instantaneous SSC frequency deviation (Hz)
+    real ssc_phase;            // SSC phase accumulator
+    real ssc_freq_inst;        // Instantaneous frequency with SSC
+    real prev_pn_time;
+    real jitter_rms_meas;      // Measured RMS jitter for monitor
+
+    analog begin
+        @(initial_step) begin
+            dj_amp = 0.0;
+            rj_amp = 0.0;
+            jitter_total = 0.0;
+            jtype = 0;
+            seed1 = 11111;
+            seed2 = 22222;
+            dj_freq_hz = 200.0e6;  // default 200 MHz
+            last_edge_time = 0.0;
+            next_edge_time = ui_period / 2.0;
+            clk_state = 0;
+            pn_phase = 0.0;
+            pn_flicker_state = 0.0;
+            ssc_dev = 0.0;
+            ssc_phase = 0.0;
+            ssc_freq_inst = ssc_freq_nom;
+            prev_pn_time = 0.0;
+            jitter_rms_meas = 0.0;
+        end
+
+        // ============================================================
+        // Decode Control Inputs
+        // ============================================================
+        // Jitter amplitude: 0V → 0, 0.9V → tj_max_ui
+        dj_amp = V(jitter_ctl) / v_high * dj_max_ui * ui_period;
+        rj_amp = V(jitter_ctl) / v_high * rj_sigma_ui * ui_period;
+
+        // Jitter type decode (5 levels)
+        if (V(jitter_type) > 0.75 * v_high) begin
+            jtype = 4;  // SSC
+        end else if (V(jitter_type) > 0.55 * v_high) begin
+            jtype = 3;  // Phase Noise
+        end else if (V(jitter_type) > 0.35 * v_high) begin
+            jtype = 2;  // BUJ
+        end else if (V(jitter_type) > 0.15 * v_high) begin
+            jtype = 1;  // RJ
+        end else begin
+            jtype = 0;  // DJ
+        end
+
+        // DJ/SJ modulation frequency (10 MHz to 1 GHz)
+        dj_freq_hz = 10.0e6 + V(dj_freq) / v_high * 990.0e6;
+
+        // ============================================================
+        // SSC Frequency Modulation
+        // ============================================================
+        // Triangular modulation: f(t) = f_nom + Δf · tri(2π·f_mod·t)
+        // tri(x) = 2/π · arcsin(sin(x))  or piecewise linear
+        if (jtype == 4) begin
+            real phase_in_cycle;
+            phase_in_cycle = ssc_fmod * $abstime -
+                floor(ssc_fmod * $abstime);
+            // Triangular wave: 0→1→0 over one cycle
+            if (phase_in_cycle < 0.5) begin
+                ssc_dev = ssc_dev_ppm * 1.0e-6 * ssc_freq_nom *
+                    (4.0 * phase_in_cycle - 1.0);
+            end else begin
+                ssc_dev = ssc_dev_ppm * 1.0e-6 * ssc_freq_nom *
+                    (3.0 - 4.0 * phase_in_cycle);
+            end
+            ssc_freq_inst = ssc_freq_nom + ssc_dev;
+
+            // SSC phase accumulation
+            ssc_phase = ssc_phase + 2.0 * `M_PI * ssc_dev * 1.0e-12;
+            if (ssc_phase > 2.0 * `M_PI) ssc_phase = ssc_phase - 2.0 * `M_PI;
+            if (ssc_phase < -2.0 * `M_PI) ssc_phase = ssc_phase + 2.0 * `M_PI;
+        end else begin
+            ssc_dev = 0.0;
+            ssc_freq_inst = ssc_freq_nom;
+        end
+
+        // ============================================================
+        // Phase Noise (Type 3): Frequency-Domain PN Injection
+        // ============================================================
+        if (jtype == 3) begin
+            real dt, sigma_thermal, sigma_flicker, pn_delta;
+            dt = $abstime - prev_pn_time;
+            if (dt > 1.0e-15) begin
+                // Thermal phase noise (1/f² region)
+                sigma_thermal = 2.0 * `M_PI * 1.0e6 *
+                    pow(10.0, pn_L_1MHz / 20.0) * sqrt(dt) / ssc_freq_nom;
+
+                // Flicker noise (1/f³ region)
+                sigma_flicker = sigma_thermal *
+                    sqrt(pn_fc / (1.0 + pn_fc * dt));
+
+                pn_delta = (sigma_thermal + sigma_flicker) *
+                    $rdist_normal(seed1, 0.0, 1.0);
+
+                // Clamp
+                if (pn_delta > 0.5) pn_delta = 0.5;
+                if (pn_delta < -0.5) pn_delta = -0.5;
+
+                pn_phase = pn_phase + pn_delta;
+                if (pn_phase > `M_PI) pn_phase = pn_phase - 2.0 * `M_PI;
+                if (pn_phase < -`M_PI) pn_phase = pn_phase + 2.0 * `M_PI;
+
+                prev_pn_time = $abstime;
+            end
+        end
+
+        // ============================================================
+        // Clock Edge Detection and Jitter Injection
+        // ============================================================
+        @(cross(V(clk_in) - v_th, +1)) begin
+            clk_state = 1;
+            last_edge_time = $abstime;
+
+            jitter_total = 0.0;
+
+            case (jtype)
+                0: begin  // DJ (Sinusoidal Jitter)
+                    jitter_total = dj_amp *
+                        sin(2.0 * `M_PI * dj_freq_hz * $abstime);
+                end
+                1: begin  // RJ (Random Jitter - Gaussian)
+                    jitter_total = rj_amp *
+                        $rdist_normal(seed1, 0.0, 1.0);
+                end
+                2: begin  // BUJ (DJ + RJ, truncated)
+                    // DJ component
+                    jitter_total = dj_amp *
+                        sin(2.0 * `M_PI * dj_freq_hz * $abstime);
+                    // RJ component (truncated Gaussian)
+                    jitter_total = jitter_total +
+                        rj_amp * $rdist_normal(seed1, 0.0, 1.0);
+                    // Truncate to ±tj_max
+                    if (jitter_total > tj_max_ui * ui_period)
+                        jitter_total = tj_max_ui * ui_period;
+                    if (jitter_total < -tj_max_ui * ui_period)
+                        jitter_total = -tj_max_ui * ui_period;
+                end
+                3: begin  // Phase Noise
+                    // Convert phase noise (radians) to time jitter
+                    jitter_total = pn_phase / (2.0 * `M_PI * ssc_freq_nom);
+                end
+                4: begin  // SSC
+                    // SSC phase modulation converted to time jitter
+                    jitter_total = ssc_phase / (2.0 * `M_PI * ssc_freq_nom);
+                end
+            endcase
+
+            // Clamp to max jitter spec
+            if (jitter_total > tj_max_ui * ui_period * 1.5)
+                jitter_total = tj_max_ui * ui_period * 1.5;
+            if (jitter_total < -tj_max_ui * ui_period * 1.5)
+                jitter_total = -tj_max_ui * ui_period * 1.5;
+
+            next_edge_time = $abstime + ui_period / 2.0 + jitter_total;
+            jitter_rms_meas = abs(jitter_total);
+        end
+
+        @(cross(V(clk_in) - v_th, -1)) begin
+            clk_state = 0;
+            next_edge_time = $abstime + ui_period / 2.0 + jitter_total;
+        end
+
+        // ============================================================
+        // Output
+        // ============================================================
+        V(clk_out) <+ transition(
+            clk_state ? v_high : v_low,
+            0.0, 5.0e-12, 5.0e-12
+        );
+
+        // ============================================================
+        // Monitor Outputs
+        // ============================================================
+        // Jitter monitor: 0-200 mUI → 0-0.9V
+        V(jitter_mon) <+ v_th +
+            (jitter_total / (200.0e-3 * ui_period)) * (v_high / 2.0);
+
+        // SSC monitor: -6000 to +6000 ppm → 0-0.9V
+        V(ssc_mon) <+ v_th + (ssc_dev / (ssc_dev_ppm * 1.0e-6 * ssc_freq_nom)) *
+            (v_high / 2.0);
+    end
+endmodule

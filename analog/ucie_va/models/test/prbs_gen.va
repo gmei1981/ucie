@@ -1,0 +1,153 @@
+// PRBS Pattern Generator — Configurable Order for UCIe 16G PHY Verification
+// Supports PRBS-7, PRBS-15, PRBS-23, PRBS-31 patterns
+// Default: PRBS-31 (x³¹ + x²⁸ + 1) per UCIe compliance
+//
+// === Key Features ===
+// 1. Configurable PRBS order via parameter
+// 2. Multiple PRBS polynomials:
+//    PRBS-7:  x⁷ + x⁶ + 1     (short test pattern)
+//    PRBS-9:  x⁹ + x⁵ + 1     (PCIe compliance)
+//    PRBS-15: x¹⁵ + x¹⁴ + 1   (jitter testing)
+//    PRBS-23: x²³ + x¹⁸ + 1   (SONET compliance)
+//    PRBS-31: x³¹ + x²⁸ + 1   (UCIe standard)
+// 3. Seed management: non-zero seed, lock indicator
+// 4. SMIC28-realistic output rise/fall times
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module prbs_gen_31 (
+    output dout,        // PRBS output data (0/1 logic)
+    input  clk,         // Bit-rate clock (16 GHz)
+    input  rst_n,       // Active-low reset
+    output locked,      // High when PRBS has cycled through init
+    output pattern_mon  // Pattern activity monitor
+);
+    electrical dout, clk, rst_n, locked, pattern_mon;
+
+    // === PRBS Parameters ===
+    parameter integer PRBS_ORDER = 31;  // 7, 9, 15, 23, or 31
+    parameter integer SEED = 305419896; // 0x12345678 (non-zero required)
+    parameter integer MAX_ORDER = 31;   // Max supported order
+
+    // Timing parameters (SMIC28 realistic)
+    parameter real t_rise = 5.0e-12;   // 5 ps in 28nm
+    parameter real t_fall = 5.0e-12;
+    parameter real v_high = 0.9;
+    parameter real v_low  = 0.0;
+
+    // === PRBS Polynomial Taps ===
+    // PRBS-7:  taps = [7, 6]    → lfsr[6] ^ lfsr[5]
+    // PRBS-9:  taps = [9, 5]    → lfsr[8] ^ lfsr[4]
+    // PRBS-15: taps = [15, 14]  → lfsr[14] ^ lfsr[13]
+    // PRBS-23: taps = [23, 18]  → lfsr[22] ^ lfsr[17]
+    // PRBS-31: taps = [31, 28]  → lfsr[30] ^ lfsr[27]
+
+    // Internal state — fixed to max 31 bits
+    integer lfsr[0:30];
+    integer feedback;
+    integer tap1_idx, tap2_idx;
+    integer bit_count;
+    integer locked_state;
+    integer init_done;
+    integer prev_out;
+    integer transition_count;
+
+    analog begin
+        @(initial_step) begin
+            // Determine tap indices based on PRBS_ORDER
+            case (PRBS_ORDER)
+                7: begin tap1_idx = 6; tap2_idx = 5; end
+                9: begin tap1_idx = 8; tap2_idx = 4; end
+                15: begin tap1_idx = 14; tap2_idx = 13; end
+                23: begin tap1_idx = 22; tap2_idx = 17; end
+                31: begin tap1_idx = 30; tap2_idx = 27; end
+                default: begin tap1_idx = 30; tap2_idx = 27; end
+            endcase
+
+            // Set initial seed into LFSR
+            for (bit_count = 0; bit_count < 31; bit_count = bit_count + 1) begin
+                if (bit_count < PRBS_ORDER) begin
+                    if (SEED & (1 << bit_count))
+                        lfsr[bit_count] = 1;
+                    else
+                        lfsr[bit_count] = 0;
+                end else begin
+                    lfsr[bit_count] = 0;
+                end
+            end
+
+            // Ensure non-zero seed
+            feedback = 0;
+            for (bit_count = 0; bit_count < PRBS_ORDER; bit_count = bit_count + 1) begin
+                feedback = feedback | lfsr[bit_count];
+            end
+            if (feedback == 0) begin
+                lfsr[0] = 1;  // Force non-zero
+            end
+
+            locked_state = 0;
+            init_done = 0;
+            prev_out = 0;
+            transition_count = 0;
+        end
+
+        // Output with correct rise/fall times
+        V(dout) <+ transition(
+            lfsr[PRBS_ORDER-1] ? v_high : v_low,
+            0.0,
+            (lfsr[PRBS_ORDER-1] == 1 && prev_out == 0) ? t_rise : t_fall,
+            (lfsr[PRBS_ORDER-1] == 0 && prev_out == 1) ? t_fall : t_rise
+        );
+
+        V(locked) <+ transition(locked_state ? v_high : v_low, 0.0, t_rise, t_fall);
+
+        // Pattern activity monitor
+        V(pattern_mon) <+ transition(
+            (transition_count > 0) ? v_high : v_low,
+            0.0, t_rise, t_fall
+        );
+
+        // Clock edge: LFSR update
+        @(cross(V(clk) - v_high/2.0, +1)) begin
+            if (V(rst_n) < v_high/2.0) begin
+                // Reset
+                for (bit_count = 0; bit_count < 31; bit_count = bit_count + 1) begin
+                    if (bit_count < PRBS_ORDER) begin
+                        if (SEED & (1 << bit_count))
+                            lfsr[bit_count] = 1;
+                        else
+                            lfsr[bit_count] = 0;
+                    end else begin
+                        lfsr[bit_count] = 0;
+                    end
+                end
+                init_done = 0;
+                locked_state = 0;
+                prev_out = 0;
+                transition_count = 0;
+            end else begin
+                // PRBS feedback
+                feedback = lfsr[tap1_idx] ^ lfsr[tap2_idx];
+
+                // Shift and insert
+                for (bit_count = PRBS_ORDER - 1; bit_count > 0; bit_count = bit_count - 1) begin
+                    lfsr[bit_count] = lfsr[bit_count - 1];
+                end
+                lfsr[0] = feedback;
+
+                // Lock detection: count initialization bits
+                if (init_done < 1000)
+                    init_done = init_done + 1;
+                if (init_done >= 500)
+                    locked_state = 1;
+
+                // Track transitions for activity monitor
+                if (lfsr[PRBS_ORDER-1] != prev_out)
+                    transition_count = transition_count + 1;
+
+                prev_out = lfsr[PRBS_ORDER-1];
+            end
+        end
+    end
+endmodule

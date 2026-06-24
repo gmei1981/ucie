@@ -1,0 +1,139 @@
+* ============================================================================
+* SMIC28 PLL Top-Level — 100MHz Ref → 8GHz LC-VCO
+* Architecture: PFD + Charge Pump + Loop Filter + LC-VCO + ÷80 Divider
+* Spec: Lock < 1μs, PN@1MHz < -95 dBc/Hz, fref=100MHz, fout=8GHz
+* 
+* SMIC28 devices:
+* - PFD: standard cell D-FF (n09_ckt + p09_ckt)
+* - CP: n09_ckt + p09_ckt current mirrors (cascode)
+* - LPF: MOM caps + poly resistors (on-chip, no external)
+* - VCO: NMOS-only LC-VCO (from lc_vco_8ghz.scs)
+* - Divider: ÷80 (5-bit counter + ÷4 CML pre-divider)
+* ============================================================================
+
+* Include VCO
+
+
+* ============================================================================
+* PFD (Phase-Frequency Detector) — Standard Cell D-FF based
+* Dead zone: < 20ps (SMIC28 FO4 ≈ 10ps)
+* ============================================================================
+
+.SUBCKT pfd up dn ref fb vdd vss
+* Two D flip-flops with AND reset
+* D_FF: master-slave transmission gate latch
+
+* FF1: REF clock
+M_FF1_TG1 d1 vdd clk_ref vss n09_ckt W=2U L=0.18U NF=1
+M_FF1_TG2 d1 vss clk_ref_n vdd p09_ckt W=3U L=0.18U NF=1
+M_FF1_INV1 clk_ref_n clk_ref vdd vdd p09_ckt W=2U L=0.18U NF=1
+M_FF1_INV2 clk_ref_n clk_ref vss vss n09_ckt W=1U L=0.18U NF=1
+
+* Slave latch
+M_FF1_S_TG1 up d1 clk_ref_n vss n09_ckt W=2U L=0.18U NF=1
+M_FF1_S_TG2 up d1 clk_ref vdd p09_ckt W=3U L=0.18U NF=1
+
+* FF2: FB clock (identical structure)
+M_FF2_TG1 d2 vdd clk_fb vss n09_ckt W=2U L=0.18U NF=1
+M_FF2_TG2 d2 vss clk_fb_n vdd p09_ckt W=3U L=0.18U NF=1
+M_FF2_INV1 clk_fb_n clk_fb vdd vdd p09_ckt W=2U L=0.18U NF=1
+M_FF2_INV2 clk_fb_n clk_fb vss vss n09_ckt W=1U L=0.18U NF=1
+
+M_FF2_S_TG1 dn d2 clk_fb_n vss n09_ckt W=2U L=0.18U NF=1
+M_FF2_S_TG2 dn d2 clk_fb vdd p09_ckt W=3U L=0.18U NF=1
+
+* AND reset (both UP and DN high → reset both FFs)
+* NAND + inverter = AND
+M_NAND1_P1 rst_nor up  vdd vdd p09_ckt W=2U L=0.18U NF=1
+M_NAND1_P2 rst_nor dn  vdd vdd p09_ckt W=2U L=0.18U NF=1
+M_NAND1_N1 rst_nor up  mid  vss n09_ckt W=1U L=0.18U NF=1
+M_NAND1_N2 mid    dn  vss vss n09_ckt W=1U L=0.18U NF=1
+
+* Reset delay (eliminate dead zone: ~50ps delay)
+R_RST rst_nor rst_del R R=5K
+C_RST rst_del vss C C=10F
+* Buffer to drive reset
+M_RST_BUF_P rst rst_del vdd vdd p09_ckt W=4U L=0.18U NF=2
+M_RST_BUF_N rst rst_del vss vss n09_ckt W=2U L=0.18U NF=1
+.ENDS
+
+
+* ============================================================================
+* Charge Pump (Cascode current mirrors for high output impedance)
+* Icp = 100μA (typical for 8 GHz PLL)
+* ============================================================================
+
+.SUBCKT charge_pump vctrl up dn vdd vss
+
+* Bias generation (constant-gm reference)
+
+
+* UP current source (PMOS cascode)
+
+* DN current sink (NMOS cascode)
+
+* UP/DN switch polarity
+
+
+* ============================================================================
+* Loop Filter (2nd-order, on-chip)
+* C1 = 50pF (large MOM), C2 = 5pF, R1 = 2kΩ
+* BW ≈ 5 MHz, PM ≈ 55° (for 8 GHz, fref=100 MHz, Icp=100μA)
+* ============================================================================
+
+* Main integration cap (large area: ~50pF MOM ≈ 25000 μm²)
+
+* Ripple filter
+
+
+* ============================================================================
+* ÷80 Divider: ÷4 CML Pre-divider + ÷20 CMOS Counter
+* ============================================================================
+
+* ÷4 CML pre-divider (8 GHz → 2 GHz)
+* Uses same structure as cml_div2, cascaded
+
+* VCO to CML level shifter (needed because VCO output is sine, not square)
+* AC couple + self-bias inverter
+
+* ÷20 CMOS synchronous counter (2 GHz → 100 MHz)
+* 5-bit counter: ÷32, with reset at count=20
+* For compactness: use behavioral VerilogA
+* Replace with synthesized digital in production
+
+
+* ============================================================================
+* PLL Top-Level
+* ============================================================================
+
+* PFD
+
+* Charge Pump
+
+* Loop Filter
+
+* LC-VCO (8 GHz)
+
+* ÷80 Divider (feedback)
+
+* VCO output buffer (CML to CMOS)
+* AC couple + self-bias
+
+
+* ============================================================================
+* PLL Testbench
+* ============================================================================
+
+* Instance
+
+* Supplies
+
+* Reference: 100 MHz
+
+* PSS + Pnoise for phase noise
+
+* Transient for lock time
+
+* Measurements
+
+

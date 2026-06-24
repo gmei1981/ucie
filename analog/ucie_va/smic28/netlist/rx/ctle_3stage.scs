@@ -1,0 +1,136 @@
+// ============================================================================
+// SMIC28 CTLE — 3-Stage Inductor-Peaking (Transistor-Level)
+// Architecture: NMOS common-source + inductor load per stage
+// Cascode NOT feasible at 0.9V (needs >0.6V headroom → only 0.3V for gm+load)
+//
+// Per-stage design (from UCIe_design.md §2):
+//   - NMOS: W=8μm, L=0.18μm, gm/id≈10 → gm≈4mS
+//   - Inductor: L≈400pH, Q≈12 (on-chip spiral)
+//   - Load R: 80Ω (poly resistor)
+//   - Degeneration: Cs≈60fF for zero at 6-8 GHz
+//   - Peaking per stage: ~3.6 dB @ 8 GHz
+//   - Total peaking: 3 × 3.6 ≈ 10.8 dB
+//   - Area per inductor: ~50×50μm² → total ~0.01 mm²
+//
+// SMIC28 devices used:
+//   - n09_ckt: NMOS gm transistor (SVT for best fT)
+//   - poly resistor: 80Ω load
+//   - MOM cap: degeneration capacitor, AC coupling
+//   - PDK spiral inductor: ~400pH
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+// ============================================================================
+// Single CTLE Stage (Inductor-Peaking Common-Source)
+// ============================================================================
+
+subckt ctle_stage (vout_p vout_n vin_p vin_n vdd vss)
+    parameters w_nmos=8u    l_nmos=0.18u  // NMOS sizing
+    parameters r_load=80                     // Load resistor (Ω)
+    parameters l_load=400pH                  // Peaking inductor (pH)
+    parameters c_degen=60f                   // Source degeneration cap (fF)
+    parameters r_degen=200                   // Degeneration resistor (Ω)
+
+    // Differential NMOS pair (common-source with degeneration)
+    M_GMP (vout_n vin_p vdeg_p vss) n09_ckt \
+        w=w_nmos l=l_nmos nf=4
+    M_GMN (vout_p vin_n vdeg_n vss) n09_ckt \
+        w=w_nmos l=l_nmos nf=4
+
+    // Source degeneration (creates zero for high-frequency peaking)
+    R_DEGP (vdeg_p vss) resistor r=r_degen
+    R_DEGN (vdeg_n vss) resistor r=r_degen
+    C_DEGP (vdeg_p vss) mom_2t_ckt lr=5u wr=5u m=1  // ~60 fF
+    C_DEGN (vdeg_n vss) mom_2t_ckt lr=5u wr=5u m=1
+
+    // Inductive load (peaking at high frequencies)
+    L_LOADP (vout_p vdd) inductor l=l_load
+    L_LOADN (vout_n vdd) inductor l=l_load
+
+    // Resistive load (sets DC gain)
+    R_LOADP (vout_p vdd) resistor r=r_load
+    R_LOADN (vout_n vdd) resistor r=r_load
+
+    // Tunable degeneration cap (2-bit for PVT compensation)
+    // Bit 0: +20 fF
+    C_DEG_TUNE0_P (vdeg_p tune0) mom_2t_ckt lr=2u wr=2u m=1
+    M_TUNE0_P (tune0 vss bit0 vss) n09_ckt w=5u l=0.18u nf=1
+    C_DEG_TUNE0_N (vdeg_n tune0) mom_2t_ckt lr=2u wr=2u m=1
+
+    // Bit 1: +40 fF
+    C_DEG_TUNE1_P (vdeg_p tune1) mom_2t_ckt lr=2u wr=2u m=2
+    M_TUNE1_P (tune1 vss bit1 vss) n09_ckt w=5u l=0.18u nf=1
+    C_DEG_TUNE1_N (vdeg_n tune1) mom_2t_ckt lr=2u wr=2u m=2
+ends ctle_stage
+
+
+// ============================================================================
+// 3-Stage CTLE with AC Coupling
+// ============================================================================
+
+subckt ctle_3stage_top (vout_p vout_n vin_p vin_n vdd vss)
+    parameters bit0=0 bit1=0  // Tuning bits
+
+    // Stage 1 input: AC-coupled (DC blocking cap)
+    C_AC1_P (vin_p st1_in_p) mom_2t_ckt lr=10u wr=10u m=2  // ~200 fF
+    C_AC1_N (vin_n st1_in_n) mom_2t_ckt lr=10u wr=10u m=2
+    // DC bias for Stage 1 input
+    R_BIAS1_P (st1_in_p vbias) resistor r=5k
+    R_BIAS1_N (st1_in_n vbias) resistor r=5k
+    // Bias voltage: VDD/2
+    R_BIAS1_TOP (vbias vdd) resistor r=10k
+    R_BIAS1_BOT (vbias vss) resistor r=10k
+
+    // Stage 1
+    I_STG1 (st1_out_p st1_out_n st1_in_p st1_in_n vdd vss) ctle_stage \
+        w_nmos=8u l_nmos=0.18u r_load=80 l_load=400pH \
+        c_degen=60f r_degen=200
+
+    // Inter-stage AC coupling
+    C_AC2_P (st1_out_p st2_in_p) mom_2t_ckt lr=10u wr=10u m=2
+    C_AC2_N (st1_out_n st2_in_n) mom_2t_ckt lr=10u wr=10u m=2
+    R_BIAS2_P (st2_in_p vbias) resistor r=5k
+    R_BIAS2_N (st2_in_n vbias) resistor r=5k
+
+    // Stage 2
+    I_STG2 (st2_out_p st2_out_n st2_in_p st2_in_n vdd vss) ctle_stage \
+        w_nmos=8u l_nmos=0.18u r_load=80 l_load=400pH \
+        c_degen=60f r_degen=200
+
+    // Inter-stage AC coupling
+    C_AC3_P (st2_out_p st3_in_p) mom_2t_ckt lr=10u wr=10u m=2
+    C_AC3_N (st2_out_n st3_in_n) mom_2t_ckt lr=10u wr=10u m=2
+    R_BIAS3_P (st3_in_p vbias) resistor r=5k
+    R_BIAS3_N (st3_in_n vbias) resistor r=5k
+
+    // Stage 3 (final output buffer)
+    I_STG3 (vout_p vout_n st3_in_p st3_in_n vdd vss) ctle_stage \
+        w_nmos=10u l_nmos=0.18u r_load=60 l_load=300pH \
+        c_degen=40f r_degen=150
+ends ctle_3stage_top
+
+
+// ============================================================================
+// CTLE Testbench (AC + Transient)
+// ============================================================================
+
+// Instance
+I_CTLE (eq_out_p eq_out_n ch_out_p ch_out_n vdd vss) ctle_3stage_top
+
+// Supplies
+V_VDD (vdd 0) vsource dc=0.9
+V_VSS (vss 0) vsource dc=0.0
+
+// Input signal (PRBS-31 from VerilogA or piecewise)
+V_INP (ch_out_p 0) vsource type=dc dc=0.45
+V_INN (ch_out_n 0) vsource type=dc dc=0.45
+
+// AC Analysis (peaking verification)
+ac_ctle ac  dec=10  start=100e6  stop=20e9
+
+// Transient Analysis (eye diagram)
+tran_ctle tran  stop=100n  errpreset=conservative
+
+// Save outputs
+save V(eq_out_p) V(eq_out_n)
+save V(ch_out_p) V(ch_out_n)

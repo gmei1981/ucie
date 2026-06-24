@@ -1,0 +1,65 @@
+* ============================================================================
+* SMIC28 TX Top-Level — UCIe 16G PHY Transmitter
+* Signal chain: PRBS-31 → 2-tap FFE → 16:1 MUX → SST Driver → PAD + ESD
+* Spec: Zout=27-33Ω, swing=0.4-0.85V, tr/tf=0.1-0.25UI, TJ≤96mUI
+* 
+* SMIC28 blocks:
+* - Serializer: 16:1 MUX (synthesizable digital + CML final stage)
+* - FFE: 2-tap CML delay + weighted sum (n09_ckt diff pairs)
+* - SST Driver: 32-slice binary-weighted (n09_ckt + p09_ckt + poly R)
+* - Pre-driver: tapered inverter chain
+* - Impedance Cal: LMS controller + replica slice
+* - ESD: SCR-based (< 100fF per pad)
+* ============================================================================
+
+
+* ============================================================================
+* 16:1 Serializer (Final CML Stage)
+* Converts 16-bit parallel @ 1 Gbps → serial @ 16 Gbps
+* ============================================================================
+
+.SUBCKT serializer_16to1 serial_out serial_n data<0:15> clk_16g clk_1g vdd vss
+* 16:1 MUX tree: 16:4:1
+* 16:4 stage (4:1 MUX × 4, @ 4 Gbps)
+* 4:1 final stage (@ 16 Gbps, CML)
+
+* Final CML MUX (4:1, highest speed)
+* Uses n09_ckt diff pairs with tail switching
+
+* Output CML buffer
+
+
+* Bias
+
+
+* ============================================================================
+* Impedance Calibration Controller (LMS-based)
+* Adjusts number of active SST slices to match 50Ω target
+* ============================================================================
+
+* 5-bit LMS up/down counter
+* Compares replica Zout vs. external precision 50Ω resistor
+* 
+* Algorithm: if Vref > Vtarget → Zout too high → enable more slices
+* if Vref < Vtarget → Zout too low → enable fewer slices
+* 
+* For schematic: synthesized digital (standard cells)
+* This placeholder uses VerilogA behavioral model
+* 
+* Replace with synthesized netlist for production
+
+
+* ============================================================================
+* TX Top-Level
+* ============================================================================
+
+* Per-lane TX chain
+* Lane 0
+
+* Lane 1
+
+* Lane 2
+
+* Lane 3
+
+* Impedance calibration (shared across lanes)

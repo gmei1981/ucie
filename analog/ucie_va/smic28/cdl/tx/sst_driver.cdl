@@ -1,0 +1,138 @@
+* ============================================================================
+* SMIC28 SST Driver — Transistor-Level (Source-Series-Terminated)
+* Architecture: 32-slice binary-weighted SST + 2-tap FFE + Pre-driver
+* Spec: Zout=27-33Ω, swing=0.4-0.85V, tr/tf<25ps, ESD<100fF (SCR)
+* 
+* SMIC28 sizing (from UCIe_design.md §4):
+* - Each SST slice: n09_ckt + p09_ckt + poly resistor
+* - Pre-driver: tapered n09_ckt/p09_ckt inverter chain
+* - FFE: CML delay line (n09_ckt diff pair) + weighted summation
+* - Impedance cal: LMS controller + replica slice
+* - ESD: SCR-based (C < 100fF) — preferred over GG-NMOS (C > 200fF)
+* ============================================================================
+
+* ============================================================================
+* Single SST Slice (NMOS + PMOS + Series Resistor)
+* Zout_slice = 32 * Zout_target = 960Ω for Zout=30Ω
+* ============================================================================
+
+.SUBCKT sst_slice out_p out_n data_p data_n vdd vss
+
+* NMOS pull-down path (drives low)
+
+* PMOS pull-up path (drives high)
+
+* Series termination resistors (poly, SMIC28 ±15%)
+
+* Data polarity inversion for PMOS
+* (in real schematic: use explicit inverter)
+
+
+* ============================================================================
+* Pre-Driver (Tapered Buffer Chain)
+* Drives SST slice gates from core logic levels
+* Taper ratio: 3-4× per stage for min delay
+* ============================================================================
+
+* Stage 1: minimum size
+
+* Stage 2: ×3
+
+* Stage 3: ×9
+
+* Stage 4: ×27 (final drive)
+
+* Inverted output for PMOS control
+
+
+* ============================================================================
+* 2-Tap FFE (Feed-Forward Equalizer)
+* Implemented as CML delay line + weighted summation
+* ============================================================================
+
+
+* Main tap (unity weight, no delay)
+
+* 1-UI delay element (CML buffer)
+* Simple RC delay approximation: τ ≈ R_load * C_load ≈ 80Ω * 20fF ≈ 1.6ps
+* Need 62.5ps → cascade ~40 stages or use LC delay line
+* For compactness: use LC ladder delay
+* (cascade additional stages for full 1-UI delay)
+
+* Post-cursor tap (delayed, weighted)
+
+* Load resistors
+
+* Bias
+
+
+* ============================================================================
+* Impedance Calibration (LMS-based Digital Controller)
+* VerilogA behavioral (synthesizable digital)
+* ============================================================================
+
+* 5-bit calibration code (32 slices)
+* Compares replica slice Zout against external precision resistor
+* LMS algorithm: cal_code += μ * sign(Vref_diff - Vtarget)
+* 
+* For schematic: use VerilogA or synthesized digital
+* This is a placeholder — replace with actual digital block
+
+
+* ============================================================================
+* ESD Protection (SCR-based, C < 100fF)
+* ============================================================================
+
+* SCR ESD structure for high-speed I/O
+* Advantages over GG-NMOS:
+* - C_parasitic < 100fF (vs 200-500fF for GG-NMOS)
+* - Higher failure current per area
+* - Lower leakage
+
+* SCR model (from SMIC28 PDK ESD library)
+* l0028hkcplus_io25_v1p0_esd_dio_spe.ckt
+* For now: modeled as small parasitic cap + diode clamp
+
+* Parasitic capacitance to substrate
+
+* Diode clamp to VDD (power clamp)
+
+* Diode clamp to VSS (ground clamp)
+
+
+* ============================================================================
+* Top-Level SST Driver with ESD
+* ============================================================================
+
+
+* Pre-driver
+
+* FFE equalizer
+
+* SST slices (binary-weighted)
+* For simplicity: instantiate 32 identical slices
+* In production: binary weighting for area efficiency
+* ... remaining 31 slices (identical)
+* Total Zout = Zslice / 32 ≈ 30Ω
+
+* ESD protection on pads
+
+* Pad capacitance (bond pad + routing)
+
+
+* ============================================================================
+* TX Testbench
+* ============================================================================
+
+* Instance
+
+* Supplies
+
+* PRBS data (from VerilogA or piecewise)
+
+* Clock
+
+* Load: differential 100Ω (UCIe spec)
+
+* Transient for eye diagram
+

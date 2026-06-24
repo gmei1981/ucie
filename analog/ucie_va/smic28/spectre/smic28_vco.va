@@ -1,0 +1,136 @@
+// SMIC28 LC-VCO Behavioral Model with Phase Noise
+// Half-rate 8 GHz architecture (full-rate 16G not feasible at 125°C)
+// Device: n09_ckt NMOS-only cross-coupled pair, nhvt09_ckt tail
+//
+// Process-aware parameters:
+//   - fT(NMOS) = 63 GHz @ 27°C → 8 GHz margin = 7.9× ✓
+//   - fT(NMOS) = 44 GHz @ 125°C → 8 GHz margin = 5.5× ✓
+//   - V_tank ≈ 0.4-0.5V (0.9V VDD limited)
+//   - HKMG flicker noise corner: 1-10 MHz
+//   - On-chip spiral inductor Q ≈ 12 @ 8 GHz
+//   - Phase noise target: -95 dBc/Hz @ 1 MHz offset
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module lc_vco_8ghz_smic28 (
+    output vout_p, vout_n,    // Differential VCO output (8 GHz)
+    output vout_ph1,           // 0° phase (4 GHz after ÷2)
+    output vout_ph2,           // 90°
+    output vout_ph3,           // 180°
+    output vout_ph4,           // 270°
+    input  vtune,              // Tuning voltage (0 to VDD)
+    input  vdd,                // Supply (0.9V)
+    input  vss,                // Ground
+    output vco_mon             // VCO monitor (frequency)
+);
+    electrical vout_p, vout_n;
+    electrical vout_ph1, vout_ph2, vout_ph3, vout_ph4;
+    electrical vtune, vdd, vss, vco_mon;
+
+    // === SMIC28 VCO Parameters ===
+    parameter real vdd_nom     = 0.9;
+    parameter real f_center    = 8.0e9;     // 8 GHz center (half-rate)
+    parameter real kvco        = 2.0e9;     // 2 GHz/V tuning gain
+    parameter real v_tank      = 0.45;      // Tank amplitude (V, single-ended)
+    parameter real v_cm        = 0.45;      // Common-mode
+
+    // Phase Noise Model (Lesson's formula with flicker corner)
+    // L(Δf) = 10·log( (2FkT/P_sig) · (f0/(2Q·Δf))² · (1 + f_c/Δf) )
+    // SMIC28-specific:
+    //   F = 2 (NMOS-only, excess noise factor)
+    //   Q = 12 (on-chip spiral inductor)
+    //   P_sig = V_tank² / (2·R_tank) ≈ 0.5 mW (estimated)
+    //   f_c = 5 MHz (HKMG flicker corner, typical)
+    parameter real tank_Q      = 12.0;
+    parameter real flicker_fc  = 5.0e6;     // 5 MHz flicker corner
+    parameter real phase_noise_1M = -95.0;  // dBc/Hz @ 1 MHz target
+
+    // PVT parameters
+    parameter real temp_c      = 27.0;      // Temperature (°C)
+    parameter real corner_delay = 1.0;      // SS=1.3, TT=1.0, FF=0.7
+
+    // === Internal State ===
+    real freq;
+    real phase;
+    real phase_noise_rad;
+    integer seed;
+
+    analog begin
+        @(initial_step) begin
+            freq = f_center;
+            phase = 0.0;
+            phase_noise_rad = 0.0;
+            seed = 11111 + $random;
+        end
+
+        // VCO frequency from tuning voltage
+        freq = f_center + kvco * (V(vtune) - v_cm);
+        // Corner scaling (f ∝ 1/√(LC), L fixed, C varies slightly)
+        freq = freq / sqrt(corner_delay);
+
+        // Temperature dependence: f ∝ T^(-0.2) approx (from inductor Q variation)
+        freq = freq * pow((temp_c + 273.15) / 300.15, -0.2);
+
+        // ============================================================
+        // Phase Noise Generation
+        // Integrates phase noise PSD to produce time-domain jitter
+        //
+        // Phase noise PSD (dBc/Hz):
+        //   L(Δf) = L_1MHz · (1MHz/Δf)² · (1 + f_c/Δf)
+        // where L_1MHz = -95 dBc/Hz target
+        //
+        // RMS jitter from phase noise:
+        //   σ_t = (1/2πf0) · √(2·∫L(f)·df) over [f_min, f_max]
+        //
+        // Flicker noise: 1/f³ region below f_c
+        // Thermal noise: 1/f² region above f_c
+        // ============================================================
+
+        // Simplified time-domain phase noise:
+        // φ(t) = φ_thermal(t) + φ_flicker(t)
+        // φ_thermal: white frequency noise → Wiener process (random walk)
+        // φ_flicker: 1/f noise → integrated flicker noise
+
+        // RMS phase deviation per sample (from integrated phase noise)
+        // For -95 dBc/Hz @ 1 MHz, Q=12, f0=8 GHz, F=2:
+        // σ_φ² ≈ (F·k·T) / (2·P_sig·Q²) · f0² · Δt
+        // At Δt = 1/(2·f0) = 62.5 ps:
+        // σ_φ ≈ 0.5 mrad per cycle (thermal) + 2 mrad (flicker) ≈ 2.5 mrad
+
+        @(cross(V(vout_p) - V(vout_n), +1)) begin
+            // Update phase with noise injection
+            // Thermal: σ_thermal = 0.3 mrad per edge
+            phase_noise_rad = 0.3e-3 * $rdist_normal(seed, 0.0, 1.0);
+
+            // Flicker: 1/f noise, modeled as low-frequency random walk
+            // Integrated over 1/f³ region: additional 2 mrad RMS
+            phase_noise_rad = phase_noise_rad +
+                2.0e-3 * $rdist_normal(seed + 1, 0.0, 1.0);
+        end
+
+        // ============================================================
+        // VCO Output Generation (8 GHz differential)
+        // ============================================================
+        V(vout_p) <+ v_cm + v_tank * sin(
+            2.0 * `M_PI * freq * $abstime + phase_noise_rad);
+        V(vout_n) <+ v_cm - v_tank * sin(
+            2.0 * `M_PI * freq * $abstime + phase_noise_rad);
+
+        // ============================================================
+        // CML ÷2 Divider: 8 GHz → 4 GHz, 4-phase output
+        // Quadrature generation: 0°, 90°, 180°, 270°
+        // ============================================================
+        V(vout_ph1) <+ v_cm + 0.4 * sin(
+            2.0 * `M_PI * (freq / 2.0) * $abstime + 0.0);
+        V(vout_ph2) <+ v_cm + 0.4 * sin(
+            2.0 * `M_PI * (freq / 2.0) * $abstime + `M_PI / 2.0);
+        V(vout_ph3) <+ v_cm + 0.4 * sin(
+            2.0 * `M_PI * (freq / 2.0) * $abstime + `M_PI);
+        V(vout_ph4) <+ v_cm + 0.4 * sin(
+            2.0 * `M_PI * (freq / 2.0) * $abstime + 3.0 * `M_PI / 2.0);
+
+        // Frequency monitor
+        V(vco_mon) <+ freq / 1.0e9;  // GHz
+    end
+endmodule

@@ -1,0 +1,137 @@
+// ============================================================================
+// SMIC28 CML Divider — ÷2, ÷4, ÷8
+// Architecture: Current-Mode Logic (CML) master-slave latches
+// fT margin: NMOS fT=63GHz → ÷2 at 8GHz input = 7.9× margin ✓
+//            NMOS fT=44GHz @ 125°C → 5.5× margin ✓
+//
+// SMIC28 sizing:
+//   - CML pair: n09_ckt, W=6μm, L=0.18μm, nf=3
+//   - Load R: poly resistor 100Ω
+//   - Tail current: ~2mA per latch (n09_ckt, W=12μm, L=0.5μm)
+//   - Self-oscillation frequency: ~20 GHz (3× margin over 4 GHz output)
+// ============================================================================
+simulator lang=spectre insensitive=yes
+
+// ============================================================================
+// CML Latch (used in master-slave ÷2)
+// ============================================================================
+
+subckt cml_latch (out_p out_n in_p in_n clk_p clk_n vdd vss)
+    parameters w_pair=6u  l_pair=0.18u  nf_pair=3
+    parameters w_latch=3u l_latch=0.18u nf_latch=2
+    parameters r_load=100
+    parameters i_tail=2e-3  // 2mA tail current
+
+    // Input gm pair (senses input)
+    M_IN_P (out_p in_n tail_in vss) n09_ckt w=w_pair l=l_pair nf=nf_pair
+    M_IN_N (out_n in_p tail_in vss) n09_ckt w=w_pair l=l_pair nf=nf_pair
+
+    // Latch pair (positive feedback, clocked)
+    M_LAT_P (out_p clk_p tail_lat vss) n09_ckt w=w_latch l=l_latch nf=nf_latch
+    M_LAT_N (out_n clk_n tail_lat vss) n09_ckt w=w_latch l=l_latch nf=nf_latch
+
+    // Cross-coupled latch feedback
+    M_FB_P (out_p out_n vss vss) n09_ckt w=w_latch/2 l=l_latch nf=1
+    M_FB_N (out_n out_p vss vss) n09_ckt w=w_latch/2 l=l_latch nf=1
+
+    // Tail current sources
+    M_TAIL_IN (tail_in vbias_cml vss vss) n09_ckt w=12u l=0.5u nf=6
+    M_TAIL_LAT (tail_lat vbias_cml vss vss) n09_ckt w=12u l=0.5u nf=6
+
+    // Load resistors
+    R_LDP (out_p vdd) resistor r=r_load
+    R_LDN (out_n vdd) resistor r=r_load
+
+    // Bias
+    R_BIAS_TOP (vbias_cml vdd) resistor r=3k
+    R_BIAS_BOT (vbias_cml vss) resistor r=2k
+ends cml_latch
+
+
+// ============================================================================
+// CML ÷2 (Master-Slave Flip-Flop)
+// ============================================================================
+
+subckt cml_div2 (q_p q_n clk_p clk_n vdd vss)
+    // Master latch: samples on CLK high
+    I_MASTER (m_p m_n q_n q_p clk_p clk_n vdd vss) cml_latch
+
+    // Slave latch: samples on CLK low (= opposite phase)
+    I_SLAVE (q_p q_n m_p m_n clk_n clk_p vdd vss) cml_latch
+ends cml_div2
+
+
+// ============================================================================
+// Cascaded ÷N Divider Chain
+// ============================================================================
+
+subckt cml_divider_chain (div2_p div2_n div4_p div4_n div8_p div8_n \
+                           vco_p vco_n vdd vss)
+    // ÷2 stage: 8 GHz → 4 GHz
+    I_DIV2 (div2_p div2_n vco_p vco_n vdd vss) cml_div2
+
+    // ÷4 stage: 4 GHz → 2 GHz (lower speed → smaller devices, less power)
+    I_DIV4 (div4_p div4_n div2_p div2_n vdd vss) cml_div2
+        // Can use smaller W: w_pair=4u, i_tail=1mA
+
+    // ÷8 stage: 2 GHz → 1 GHz
+    I_DIV8 (div8_p div8_n div4_p div4_n vdd vss) cml_div2
+ends cml_divider_chain
+
+
+// ============================================================================
+// CML-to-CMOS Level Shifter
+// Converts CML differential output (small swing, ~0.4V) to CMOS (0-0.9V)
+// ============================================================================
+
+subckt cml_to_cmos (cmos_out cml_p cml_n vdd vss)
+    // Differential amplifier with active load
+    M_DIFF_P (amp_out cml_n tail_amp vss) n09_ckt w=6u l=0.18u nf=3
+    M_DIFF_N (amp_n   cml_p tail_amp vss) n09_ckt w=6u l=0.18u nf=3
+    M_TAIL_AMP (tail_amp vbias_amp vss vss) n09_ckt w=8u l=0.5u nf=4
+
+    // PMOS active loads
+    M_LOAD_P (amp_out amp_out vdd vdd) p09_ckt w=4u l=0.5u nf=2
+    M_LOAD_N (amp_n   amp_out vdd vdd) p09_ckt w=4u l=0.5u nf=2
+
+    // Inverter chain for full CMOS swing
+    M_INV1_P (cmos_buf amp_n vdd vdd) p09_ckt w=4u l=0.18u nf=2
+    M_INV1_N (cmos_buf amp_n vss vss) n09_ckt w=2u l=0.18u nf=1
+    M_INV2_P (cmos_out cmos_buf vdd vdd) p09_ckt w=8u l=0.18u nf=4
+    M_INV2_N (cmos_out cmos_buf vss vss) n09_ckt w=4u l=0.18u nf=2
+
+    // Bias
+    R_BIAS_A1 (vbias_amp vdd) resistor r=5k
+    R_BIAS_A2 (vbias_amp vss) resistor r=3k
+ends cml_to_cmos
+
+
+// ============================================================================
+// CML Divider Testbench
+// ============================================================================
+
+// 8 GHz input (simulating VCO output)
+V_VCOP (vco_p 0) vsource type=sine ampl=0.3 voff=0.45 freq=8e9
+V_VCON (vco_n 0) vsource type=sine ampl=0.3 voff=0.45 freq=8e9 \
+    sinephase=180
+
+V_VDD (vdd 0) vsource dc=0.9
+V_VSS (vss 0) vsource dc=0.0
+
+// Divider chain
+I_DIV (d2p d2n d4p d4n d8p d8n vco_p vco_n vdd vss) cml_divider_chain
+
+// Level shifters
+I_LVL2 (cmos_4g d2p d2n vdd vss) cml_to_cmos
+I_LVL4 (cmos_2g d4p d4n vdd vss) cml_to_cmos
+I_LVL8 (cmos_1g d8p d8n vdd vss) cml_to_cmos
+
+// Transient
+tran_div tran stop=10n errpreset=moderate
+
+// Measure frequencies
+meas tran freq_4g freq V(cmos_4g) from=5n to=10n
+meas tran freq_2g freq V(cmos_2g) from=5n to=10n
+meas tran freq_1g freq V(cmos_1g) from=5n to=10n
+
+save V(vco_p) V(vco_n) V(d2p) V(d2n) V(cmos_4g)

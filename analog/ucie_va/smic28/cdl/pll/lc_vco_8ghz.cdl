@@ -1,0 +1,85 @@
+* ============================================================================
+* SMIC28 LC-VCO 8 GHz — Transistor-Level Schematic
+* Architecture: NMOS-only cross-coupled pair + tail current source
+* Inductor: PDK spiral inductor (L≈400pH, Q≈12 @ 8GHz)
+* Capacitor: 2-bit MOM switched cap array + varactor for fine tuning
+* Output: Differential 8 GHz → CML ÷2 → 4 GHz 4-phase
+* 
+* Device sizing rationale (from UCIe_design.md):
+* - NMOS-only: avoid PMOS fT bottleneck (PMOS fT = 36 GHz vs NMOS 63 GHz)
+* - W > 20μm: reduce flicker noise (1/f ∝ 1/W)
+* - L > 2μm for tail: reduce flicker noise further
+* - 2-bit cap array: cover PVT tuning range (~±10%)
+* ============================================================================
+
+* ============================================================================
+* LC-VCO Core: NMOS-Only Cross-Coupled Pair
+* ============================================================================
+
+.SUBCKT lc_vco_core vout_p vout_n vtune vdd vss
+
+* Cross-coupled NMOS pair (n09_ckt SVT)
+
+* Tail current source (nhvt09_ckt HVT, long channel for low flicker noise)
+
+* Bias voltage generation
+
+* Spiral inductor (differential, center-tapped)
+* Using PDK inductor model: ideal for now, replace with EM S-params
+
+* Switched capacitor array (2-bit: C, 2C)
+* MOM capacitors from SMIC28 PDK
+
+* Bit 0: ~20 fF (LSB)
+
+* Bit 1: ~40 fF
+
+* Varactor for fine tuning (pvar09_ckt from PDK)
+
+
+* ============================================================================
+* CML Divide-by-2 (8 GHz → 4 GHz)
+* ============================================================================
+
+
+* Two CML latches in master-slave configuration
+* Master latch
+
+* Slave latch
+
+* Output buffers (inverters for full swing)
+* Generate 4-phase output from differential I/Q
+* 0° = out_s_p (after buffer)
+* 90° = out_s_p delayed by 90° at 4 GHz (~62.5 ps)
+* 180° = out_s_n
+* 270° = out_s_n delayed by 90°
+* 
+* Simplified: use polyphase filter approximation
+* For full implementation: use two ÷2 stages or explicit phase generator
+
+* Bias for CML
+
+* Assign outputs (ideal for first-cut; replace with real phase gen)
+* out_0: 0°, out_90: 90°, out_180: 180°, out_270: 270°
+
+
+* ============================================================================
+* Top-Level LC-VCO + CML Divider
+* ============================================================================
+
+* VCO core
+
+* CML ÷2
+
+
+* ============================================================================
+* Testbench: LC-VCO PN simulation
+* ============================================================================
+
+* Instance
+
+* Supplies
+
+* PSS + Pnoise analysis for phase noise
+
+* Save
